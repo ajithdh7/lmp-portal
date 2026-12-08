@@ -1,0 +1,1 @@
+CREATE DATABASE lmp_test OWNER lmp;

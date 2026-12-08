@@ -1,0 +1,17 @@
+{
+  "name": "LMP Portal",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspaces/lmp-portal",
+  "postCreateCommand": "npm run install:all && npm --prefix server run seed:demo",
+  "postAttachCommand": "bash .devcontainer/start.sh",
+  "forwardPorts": [5173, 4000],
+  "portsAttributes": {
+    "5173": { "label": "LMP Portal", "onAutoForward": "openBrowser" },
+    "4000": { "label": "LMP API", "onAutoForward": "silent" }
+  },
+  "customizations": {
+    "codespaces": { "openFiles": ["README.md"] },
+    "vscode": { "extensions": ["dbaeumer.vscode-eslint", "esbenp.prettier-vscode"] }
+  }
+}

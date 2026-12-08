@@ -28,6 +28,12 @@ To try it with the sample data from the original prototype, set `SEED_DEMO=true`
 users are `jyothish@` (Admin), `jeffrey@` (Customs Officer), `glorian@` (Logistics Officer) and `stephan@fabtech.ae`
 (Finance), all with `DEMO_PASSWORD` (default `Fabtech@2025`). Don't enable demo data on a live system.
 
+## Run in GitHub Codespaces
+
+Click **Code → Codespaces → Create codespace on main**. The container installs everything, creates the database with
+the demo data and starts the app; open the **LMP Portal** port (5173) from the Ports tab and sign in as
+`jyothish@fabtech.ae` / `Fabtech@2025`. Run `bash .devcontainer/start.sh` to restart the app after a rebuild.
+
 ## Local development
 
 Needs Node 22+ and a PostgreSQL 16 database.
