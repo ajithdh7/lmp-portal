@@ -4,8 +4,10 @@ set -euo pipefail
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql >/dev/null
 sudo service postgresql start
-sudo -u postgres psql -qc "CREATE ROLE lmp LOGIN PASSWORD 'lmp' SUPERUSER" || true
-sudo -u postgres psql -qc "CREATE DATABASE lmp OWNER lmp" || true
-sudo -u postgres psql -qc "CREATE DATABASE lmp_test OWNER lmp" || true
+# The node user may sudo to root only, so switch to postgres through root.
+pg() { sudo su postgres -c "cd /tmp && psql -qc \"$1\"" < /dev/null || true; }
+pg "CREATE ROLE lmp LOGIN PASSWORD 'lmp' SUPERUSER"
+pg "CREATE DATABASE lmp OWNER lmp"
+pg "CREATE DATABASE lmp_test OWNER lmp"
 npm run install:all
 npm --prefix server run seed:demo
