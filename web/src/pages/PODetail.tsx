@@ -5,6 +5,7 @@ import { useAuth } from '../auth';
 import { Documents } from '../components/Documents';
 import { aed, Alert, Badge, Field, fmtDate, Loading, Modal, Progress, ShipBadge, StatusBadge, useAction, useApi, usePage, pct } from '../components/ui';
 import type { PO, POConsignment } from '../types';
+import { Link } from 'react-router';
 
 const IMPORT_DOCS = ['Commercial Invoice', 'Packing List', 'Bill of Lading / AWB', 'Certificate of Origin'];
 
@@ -18,18 +19,23 @@ export function PODetail() {
   const [shipStatus, setShipStatus] = useState<string | null>(null);
 
   const anyArrived = !!po?.consignments?.some((c) => c.arrived);
-  const canConvert = !!po && (po.ship_status === 'Arrived' || anyArrived) && !po.clearance_id && can('clearance:create');
+  const readyCons = po?.is_partial ? (po.consignments ?? []).filter((c) => c.arrived && !c.clearance_id) : [];
+  // Full shipment: one clearance for the whole PO. Partial: one per arrived consignment (buttons on each consignment).
+  const canConvertWhole = !!po && !po.is_partial && po.ship_status === 'Arrived' && po.clearance_count === 0 && can('clearance:create');
 
-  const convert = async () => {
-    const r = await run(() => api.post<{ id: number; ref: string }>(`/pos/${id}/clearance`), (r) => `✓ Clearance ${r.ref} created — activities ready for Customs`);
+  const convert = async (consignment?: POConsignment) => {
+    const r = await run(
+      () => api.post<{ id: number; ref: string }>(`/pos/${id}/clearance`, consignment ? { consignment_id: consignment.id } : {}),
+      (r) => `✓ Clearance ${r.ref} created${consignment ? ` for consignment ${consignment.seq}` : ''} — activities ready for Customs`,
+    );
     if (r) nav(`/clearances/${r.id}`);
   };
 
   usePage(
     'Import — PO detail',
     <>
-      {canConvert && <button className="btn btn-p btn-sm" disabled={busy} onClick={convert}><i className="ti ti-file-check" />Convert to clearance</button>}
-      {po?.clearance_id && <button className="btn btn-p btn-sm" onClick={() => nav(`/clearances/${po.clearance_id}`)}><i className="ti ti-clipboard-list" />View clearance activities</button>}
+      {canConvertWhole && <button className="btn btn-p btn-sm" disabled={busy} onClick={() => convert()}><i className="ti ti-file-check" />Convert to clearance</button>}
+      {po?.whole_clearance_id && !po.is_partial && <button className="btn btn-p btn-sm" onClick={() => nav(`/clearances/${po.whole_clearance_id}`)}><i className="ti ti-clipboard-list" />View clearance activities</button>}
       <button className="btn btn-sm" onClick={() => nav('/pos')}><i className="ti ti-list" />Back to queue</button>
     </>,
     [po, busy],
@@ -45,7 +51,7 @@ export function PODetail() {
     ['Upload', 'done'],
     ['PO Queue', 'done'],
     ['Shipment', po.ship_status === 'Arrived' || anyArrived ? 'done' : 'active'],
-    ['Clearance', po.clearance_status === 'Cleared' ? 'done' : po.clearance_status === 'In Progress' ? 'active' : 'pending'],
+    ['Clearance', po.clearance_status === 'Cleared' ? 'done' : po.clearance_count > 0 ? 'active' : 'pending'],
     ['Cleared', po.clearance_status === 'Cleared' ? 'done' : 'pending'],
   ];
 
@@ -66,11 +72,17 @@ export function PODetail() {
 
   return (
     <>
-      {canConvert && <Alert tone="a" icon="ti-info-circle">This PO {po.ship_status === 'Arrived' ? 'has arrived' : 'has arrived consignments'}. Click <strong>Convert to clearance</strong> above to start the customs clearance workflow.</Alert>}
-      {po.clearance_id && (
+      {canConvertWhole && <Alert tone="a" icon="ti-info-circle">This PO has arrived. Click <strong>Convert to clearance</strong> above to start the customs clearance workflow.</Alert>}
+      {readyCons.length > 0 && can('clearance:create') && (
+        <Alert tone="a" icon="ti-info-circle">
+          Partial shipment: each consignment is cleared separately with its own clearance reference, steps and costs.{' '}
+          {readyCons.length === 1 ? `Consignment ${readyCons[0].seq} has` : `Consignments ${readyCons.map((c) => c.seq).join(', ')} have`} arrived and can be converted below.
+        </Alert>
+      )}
+      {!po.is_partial && po.whole_clearance_id && (
         <Alert tone="s" icon="ti-circle-check">
-          Clearance record <strong>{po.clearance_ref}</strong> is {po.clearance_status === 'Cleared' ? 'cleared' : 'active'}.{' '}
-          <span className="lnk" onClick={() => nav(`/clearances/${po.clearance_id}`)}>Open clearance activities →</span>
+          Clearance record <strong>{po.whole_clearance_ref}</strong> is {po.clearance_status === 'Cleared' ? 'cleared' : 'active'}.{' '}
+          <span className="lnk" onClick={() => nav(`/clearances/${po.whole_clearance_id}`)}>Open clearance activities →</span>
         </Alert>
       )}
 
@@ -86,7 +98,7 @@ export function PODetail() {
         <div className="df"><div className="dl">PO date / expected delivery</div><div className="dv">{fmtDate(po.po_date)} → {fmtDate(po.eta)}</div></div>
         <div className="df"><div className="dl">Project code / tax code</div><div className="dv">{po.project_code || '—'} · {po.tax_code}</div></div>
         <div className="df"><div className="dl">Clearance status</div><div className="dv"><StatusBadge s={po.clearance_status} /></div></div>
-        <div className="df"><div className="dl">Clearance ref</div><div className="dv">{po.clearance_ref ?? '—'}</div></div>
+        <div className="df"><div className="dl">Clearance {po.is_partial ? 'refs' : 'ref'}</div><div className="dv">{po.clearances?.length ? po.clearances.map((c) => c.ref).join(', ') : '—'}</div></div>
       </div>
 
       {po.is_partial ? (
@@ -103,20 +115,24 @@ export function PODetail() {
                 <div className="row" style={{ marginBottom: 5 }}>
                   <span style={{ fontWeight: 600, fontSize: 12 }}>Consignment {c.seq}{c.qty_pct !== null && ` — ${c.qty_pct}% of order`}</span>
                   {c.arrived ? <Badge c="bs" icon="ti-circle-check">Arrived</Badge> : <Badge c="bw" icon="ti-ship">In transit</Badge>}
+                  {c.clearance_id
+                    ? <Link to={`/clearances/${c.clearance_id}`}><Badge c={c.clearance_status === 'Cleared' ? 'bs' : 'ba'} icon="ti-file-check">{c.clearance_ref} · {c.clearance_status}</Badge></Link>
+                    : c.arrived && <Badge c="bn">Clearance not started</Badge>}
                 </div>
                 <div className="seg-meta">
                   <span><strong>BL/AWB:</strong> {c.bl_awb || '—'}</span><span><strong>Vessel:</strong> {c.vessel || '—'}</span>
                   <span><strong>ETA:</strong> {fmtDate(c.eta)}</span><span><strong>Weight:</strong> {c.weight || '—'}</span>
                 </div>
               </div>
-              {editable && (
-                <div className="row">
-                  <button className="btn btn-sm" onClick={() => setConsModal(c)}><i className="ti ti-pencil" /></button>
-                  {c.arrived
-                    ? <button className="btn btn-sm" disabled={busy || !!po.clearance_id} title={po.clearance_id ? 'Clearance already started' : ''} onClick={() => patchCons(c, { arrived: false }, 'Consignment set back to in transit')}>Undo</button>
-                    : <button className="btn btn-s btn-sm" disabled={busy} onClick={() => patchCons(c, { arrived: true }, `✓ Consignment ${c.seq} marked as arrived`)}><i className="ti ti-check" />Mark arrived</button>}
-                </div>
-              )}
+              <div className="row">
+                {c.arrived && !c.clearance_id && can('clearance:create') && (
+                  <button className="btn btn-p btn-sm" disabled={busy} onClick={() => convert(c)}><i className="ti ti-file-check" />Convert to clearance</button>
+                )}
+                {editable && <button className="btn btn-sm" onClick={() => setConsModal(c)} title="Edit consignment"><i className="ti ti-pencil" /></button>}
+                {editable && (c.arrived
+                  ? !c.clearance_id && <button className="btn btn-sm" disabled={busy} onClick={() => patchCons(c, { arrived: false }, 'Consignment set back to in transit')}>Undo</button>
+                  : <button className="btn btn-s btn-sm" disabled={busy} onClick={() => patchCons(c, { arrived: true }, `✓ Consignment ${c.seq} marked as arrived`)}><i className="ti ti-check" />Mark arrived</button>)}
+              </div>
             </div>
           ))}
           {editable && <button className="btn btn-sm" style={{ marginTop: 6 }} onClick={() => setConsModal({})}><i className="ti ti-plus" />Add consignment</button>}
@@ -140,6 +156,35 @@ export function PODetail() {
                 </button>
               </>
             )}
+          </div>
+        </>
+      )}
+
+      {(po.clearances?.length ?? 0) > 0 && (
+        <>
+          <div className="section-title"><i className="ti ti-file-check" /> Clearances for this PO</div>
+          <div className="card flush" style={{ marginBottom: 0 }}>
+            <table>
+              <thead><tr><th>Clearance ref</th><th>Covers</th><th>Officer</th><th>Opened</th><th>Steps</th><th className="num">Cost</th><th>Status</th></tr></thead>
+              <tbody>
+                {po.clearances!.map((c) => (
+                  <tr key={c.id} className="cl" onClick={() => nav(`/clearances/${c.id}`)}>
+                    <td className="link">{c.ref}</td>
+                    <td>{c.consignment_seq ? `Consignment ${c.consignment_seq}${c.bl_awb ? ` · ${c.bl_awb}` : ''}` : 'Whole PO'}</td>
+                    <td>{c.assigned_to_name ?? '—'}</td>
+                    <td>{fmtDate(c.created_at)}</td>
+                    <td><div className="row"><Progress value={pct(c.closed_steps, c.total_steps)} width={70} /><span className="small muted">{c.closed_steps}/{c.total_steps}</span></div></td>
+                    <td className="num" style={{ fontWeight: 600 }}>{aed(c.total_cost)}</td>
+                    <td><StatusBadge s={c.status} /></td>
+                  </tr>
+                ))}
+                <tr>
+                  <td colSpan={5} style={{ fontWeight: 700 }}>Total clearance cost for {po.po_number}</td>
+                  <td className="num" style={{ fontWeight: 700, color: 'var(--accent)' }}>{aed(po.clearances!.reduce((t, c) => t + c.total_cost, 0))}</td>
+                  <td><StatusBadge s={po.clearance_status} /></td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </>
       )}

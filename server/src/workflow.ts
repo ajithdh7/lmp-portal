@@ -25,7 +25,7 @@ export const ACTIVITY_SELECT = `SELECT a.*, pa.name AS account_name, f.original_
  */
 export async function postCosts(
   db: pg.PoolClient,
-  opts: { direction: 'IMPORT' | 'EXPORT'; projectCode: string; sourceRef: string; clearanceId?: number; soId?: number; userId: number },
+  opts: { direction: 'IMPORT' | 'EXPORT'; projectCode: string; sourceRef: string; orderNumber: string; clearanceId?: number; soId?: number; userId: number },
 ) {
   const acts = await query(
     `SELECT id, name, status, amount, payment_account_id FROM activities WHERE ${opts.clearanceId ? 'clearance_id' : 'so_id'} = $1 ORDER BY seq`,
@@ -39,9 +39,9 @@ export async function postCosts(
   for (const a of acts) {
     if (a.status !== 'done' || !a.amount) continue;
     await db.query(
-      `INSERT INTO cost_postings (project_code, direction, source_ref, activity_id, activity_name, payment_account_id, amount, posted_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-      [opts.projectCode, opts.direction, opts.sourceRef, a.id, a.name, a.payment_account_id, a.amount, opts.userId],
+      `INSERT INTO cost_postings (project_code, direction, source_ref, order_number, activity_id, activity_name, payment_account_id, amount, posted_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [opts.projectCode, opts.direction, opts.sourceRef, opts.orderNumber, a.id, a.name, a.payment_account_id, a.amount, opts.userId],
     );
     total += a.amount;
   }

@@ -108,8 +108,11 @@ export async function seedDemo(log = console.log) {
     const p4 = await po('PO-2025-0901', 'ABB Ltd', 'DAP', 56000, 48, -12, 'PRJ-03', 'Arrived', false);
     void p2;
 
-    const openClearance = async (poId: number) => {
-      const c = (await one(`INSERT INTO clearances (ref, po_id, assigned_to, created_by) VALUES ('tmp-' || gen_random_uuid(), $1, $2, $3) RETURNING id`, [poId, customs, admin], db))!;
+    const openClearance = async (poId: number, consignmentSeq?: number) => {
+      const consId = consignmentSeq
+        ? (await one('SELECT id FROM po_consignments WHERE po_id = $1 AND seq = $2', [poId, consignmentSeq], db))!.id
+        : null;
+      const c = (await one(`INSERT INTO clearances (ref, po_id, consignment_id, assigned_to, created_by) VALUES ('tmp-' || gen_random_uuid(), $1, $2, $3, $4) RETURNING id`, [poId, consId, customs, admin], db))!;
       const ref = `CLR-${new Date().getFullYear()}-${String(c.id).padStart(4, '0')}`;
       await db.query('UPDATE clearances SET ref=$1 WHERE id=$2', [ref, c.id]);
       await createActivities(db, 'IMPORT', { clearanceId: c.id });
@@ -120,7 +123,7 @@ export async function seedDemo(log = console.log) {
         status, ref, amt, status === 'done' ? daysFromNow(-3) : null, customs, id, seq,
       ]);
 
-    const c1 = await openClearance(p1);
+    const c1 = await openClearance(p1, 1);
     await record('clearance_id', c1.id, 1, 'done', 'DO-441', 850);
     await record('clearance_id', c1.id, 2, 'done', 'MOFA-N/A', 0);
     await record('clearance_id', c1.id, 3, 'done', 'BOE-7821', 4200);
@@ -131,7 +134,7 @@ export async function seedDemo(log = console.log) {
       await record('clearance_id', c4.id, seq, 'done', ref, amt);
     }
     await record('clearance_id', c4.id, 4, 'na');
-    await postCosts(db, { direction: 'IMPORT', projectCode: 'PRJ-03', sourceRef: c4.ref, clearanceId: c4.id, userId: customs });
+    await postCosts(db, { direction: 'IMPORT', projectCode: 'PRJ-03', sourceRef: c4.ref, orderNumber: 'PO-2025-0901', clearanceId: c4.id, userId: customs });
     await db.query(`UPDATE clearances SET status='Cleared', cleared_by=$1, cleared_at=now() - interval '2 days', created_at=now() - interval '9 days' WHERE id=$2`, [customs, c4.id]);
 
     const so = async (n: string, cust: string, dest: string, inc: string, val: number, ship: number, proj: string, partial: boolean) =>
@@ -159,7 +162,7 @@ export async function seedDemo(log = console.log) {
     for (const [seq, amt] of [[1, 0], [2, 1200], [3, 9800], [4, 450], [5, 0]] as const) {
       await record('so_id', s3, seq, 'done', `REF-EXP-${seq}`, amt);
     }
-    await postCosts(db, { direction: 'EXPORT', projectCode: 'PRJ-08', sourceRef: 'SO-2025-0455', soId: s3, userId: customs });
+    await postCosts(db, { direction: 'EXPORT', projectCode: 'PRJ-08', sourceRef: 'SO-2025-0455', orderNumber: 'SO-2025-0455', soId: s3, userId: customs });
     await db.query(`UPDATE sales_orders SET doc_status='Completed', completed_by=$1, completed_at=now() WHERE id=$2`, [customs, s3]);
   });
   log(`demo data loaded; demo users jyothish/jeffrey/glorian/stephan@fabtech.ae use password ${password}`);

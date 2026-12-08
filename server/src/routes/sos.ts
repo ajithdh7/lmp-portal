@@ -72,7 +72,15 @@ sosRouter.post('/:id/consignments', requirePermission('shipment:update'), async 
   res.status(201).json(await loadSO(id));
 });
 
-const consPatch = consSchema.partial().extend({ shipped: z.boolean().optional() });
+// No defaults here: a field left out of a PATCH keeps its stored value.
+const consPatch = z.object({
+  boe: z.string().trim().optional(),
+  carrier: z.string().trim().optional(),
+  qty_pct: z.number().min(0).max(100).nullable().optional(),
+  dispatch_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  weight: z.string().trim().optional(),
+  shipped: z.boolean().optional(),
+});
 
 sosRouter.patch('/:id/consignments/:cid', requirePermission('shipment:update'), async (req, res) => {
   const id = Number(req.params.id);
@@ -128,7 +136,7 @@ sosRouter.post('/:id/complete', requirePermission('export:complete'), async (req
     if (!so) throw notFound('Sales order');
     if (so.doc_status === 'Completed') throw new HttpError(409, 'Already completed');
     if (!(await one('SELECT 1 FROM activities WHERE so_id=$1', [id], db))) throw new HttpError(400, 'Start the export activities first');
-    const total = await postCosts(db, { direction: 'EXPORT', projectCode: so.project_code, sourceRef: so.so_number, soId: id, userId: req.user!.id });
+    const total = await postCosts(db, { direction: 'EXPORT', projectCode: so.project_code, sourceRef: so.so_number, orderNumber: so.so_number, soId: id, userId: req.user!.id });
     await db.query(`UPDATE sales_orders SET doc_status='Completed', completed_by=$1, completed_at=now(), updated_at=now() WHERE id=$2`, [req.user!.id, id]);
     return { so_number: so.so_number, project_code: so.project_code, total };
   });

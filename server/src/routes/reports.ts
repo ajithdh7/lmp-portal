@@ -55,9 +55,11 @@ reportsRouter.get('/summary', async (req, res) => {
      FROM clearances WHERE status = 'Cleared'`,
   );
   const records = await query(
-    `SELECT 'Import' AS type, c.id, c.ref, p.po_number AS source, p.vendor AS partner, p.project_code, c.status,
+    `SELECT 'Import' AS type, c.id, c.ref,
+            p.po_number || CASE WHEN pc.seq IS NULL THEN '' ELSE ' · consignment ' || pc.seq END AS source,
+            p.vendor AS partner, p.project_code, c.status,
             (SELECT COALESCE(sum(amount),0) FROM activities a WHERE a.clearance_id = c.id AND a.status='done') AS total_cost
-       FROM clearances c JOIN purchase_orders p ON p.id = c.po_id
+       FROM clearances c JOIN purchase_orders p ON p.id = c.po_id LEFT JOIN po_consignments pc ON pc.id = c.consignment_id
      UNION ALL
      SELECT 'Export', s.id, s.so_number, s.so_number, s.customer, s.project_code, s.doc_status,
             (SELECT COALESCE(sum(amount),0) FROM activities a WHERE a.so_id = s.id AND a.status='done')
@@ -76,7 +78,9 @@ const csvCell = (v: unknown) => {
 reportsRouter.get('/postings.csv', async (req, res) => {
   const { sql, params } = filters(req.query);
   const rows = await query(
-    `SELECT cp.posted_at::date AS posted_on, cp.project_code, cp.direction, cp.source_ref, cp.activity_name,
+    `SELECT cp.posted_at::date AS posted_on, cp.project_code, cp.direction, cp.order_number,
+            COALESCE((SELECT 'Consignment ' || pc.seq FROM clearances c JOIN po_consignments pc ON pc.id = c.consignment_id WHERE c.ref = cp.source_ref), '') AS consignment,
+            cp.source_ref, cp.activity_name,
             COALESCE(pa.name,'') AS payment_account, a.reference, a.paid_on, cp.amount, u.name AS posted_by
      FROM cost_postings cp
      LEFT JOIN payment_accounts pa ON pa.id = cp.payment_account_id
@@ -85,7 +89,7 @@ reportsRouter.get('/postings.csv', async (req, res) => {
      ${sql} ORDER BY cp.posted_at, cp.id`,
     params,
   );
-  const header = ['Posted on', 'Project code', 'Direction', 'Clearance / SO', 'Activity', 'Payment account', 'Reference', 'Paid on', 'Amount (AED)', 'Posted by'];
+  const header = ['Posted on', 'Project code', 'Direction', 'PO / SO', 'Consignment', 'Clearance / export ref', 'Activity', 'Payment account', 'Reference', 'Paid on', 'Amount (AED)', 'Posted by'];
   const lines = [header.join(','), ...rows.map((r) => Object.values(r).map(csvCell).join(','))];
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="LMP_cost_postings_${new Date().toISOString().slice(0, 10)}.csv"`);

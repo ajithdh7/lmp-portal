@@ -17,7 +17,7 @@ export function POList() {
   const all = useApi<PO[]>('/pos');
   const { data, error } = useApi<PO[]>(`/pos?filter=${filter}&q=${encodeURIComponent(q)}`);
   const count = (f: string) => all.data?.filter((p) =>
-    f === 'all' ? true : f === 'partial' ? p.is_partial : f === 'arrived' ? p.ship_status === 'Arrived' : f === 'not-started' ? !p.clearance_id : p.clearance_status !== 'Cleared').length ?? '…';
+    f === 'all' ? true : f === 'partial' ? p.is_partial : f === 'arrived' ? p.ship_status === 'Arrived' : f === 'not-started' ? p.clearance_count === 0 : p.clearance_status !== 'Cleared').length ?? '…';
 
   return (
     <>
@@ -41,7 +41,7 @@ export function POList() {
                   <td>{fmtDate(p.eta)}</td>
                   <td>{p.project_code}</td>
                   <td><ShipBadge s={p.ship_status} /></td>
-                  <td>{p.is_partial ? <Badge c="bp" icon="ti-git-branch">{p.arrived_count}/{p.consignment_count} arrived</Badge> : <Badge c="bn">Full shipment</Badge>}</td>
+                  <td>{p.is_partial ? <Badge c="bp" icon="ti-git-branch">{p.arrived_count}/{p.consignment_count} arrived · {p.cleared_count} cleared</Badge> : <Badge c="bn">Full shipment</Badge>}</td>
                   <td><StatusBadge s={p.clearance_status} /></td>
                   <td><span style={{ fontWeight: 700, color: p.clearance_status === 'Cleared' ? 'var(--text3)' : p.days_outstanding > 30 ? 'var(--danger)' : p.days_outstanding > 14 ? 'var(--warning)' : 'var(--success)' }}>{p.days_outstanding} days</span></td>
                 </tr>

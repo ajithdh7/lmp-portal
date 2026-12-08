@@ -10,11 +10,20 @@ export interface PO {
   id: number; po_number: string; vendor: string; incoterms: string; value: number; currency: string;
   po_date: string | null; eta: string | null; project_code: string; tax_code: string;
   ship_status: 'Pending' | 'In Transit' | 'Partial' | 'Arrived'; is_partial: boolean;
-  clearance_id: number | null; clearance_ref: string | null; clearance_status: 'Not Started' | 'In Progress' | 'Cleared';
+  clearance_status: 'Not Started' | 'In Progress' | 'Partially Cleared' | 'Cleared';
+  clearance_count: number; cleared_count: number; whole_clearance_id: number | null; whole_clearance_ref: string | null;
   days_outstanding: number; consignment_count: number; arrived_count: number;
-  consignments?: POConsignment[]; documents?: Doc[];
+  consignments?: POConsignment[]; clearances?: POClearance[]; documents?: Doc[];
 }
-export interface POConsignment { id: number; seq: number; bl_awb: string; vessel: string; qty_pct: number | null; eta: string | null; weight: string; arrived: boolean }
+export interface POConsignment {
+  id: number; seq: number; bl_awb: string; vessel: string; qty_pct: number | null; eta: string | null; weight: string; arrived: boolean;
+  clearance_id: number | null; clearance_ref: string | null; clearance_status: 'In Progress' | 'Cleared' | null;
+}
+export interface POClearance {
+  id: number; ref: string; status: 'In Progress' | 'Cleared'; created_at: string; cleared_at: string | null;
+  consignment_id: number | null; consignment_seq: number | null; bl_awb: string | null; assigned_to_name: string | null;
+  total_steps: number; closed_steps: number; total_cost: number;
+}
 
 export interface Activity {
   id: number; seq: number; name: string; status: 'pending' | 'done' | 'na'; reference: string; amount: number | null;
@@ -26,7 +35,9 @@ export interface Clearance {
   id: number; ref: string; po_id: number; po_number: string; vendor: string; project_code: string; incoterms: string;
   is_partial: boolean; status: 'In Progress' | 'Cleared'; assigned_to: number | null; assigned_to_name: string | null;
   total_steps: number; closed_steps: number; total_cost: number; created_at: string; cleared_at: string | null;
-  activities?: Activity[];
+  consignment_id: number | null; consignment_seq: number | null; consignment_total: number; bl_awb: string | null; vessel: string | null;
+  qty_pct: number | null; consignment_eta: string | null; weight: string | null; arrived_at: string | null;
+  activities?: Activity[]; siblings?: Clearance[];
 }
 
 export interface SO {

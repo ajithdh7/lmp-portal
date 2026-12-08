@@ -77,17 +77,28 @@ describe('import workflow', () => {
     expect(again.consignments[0].arrived).toBe(true);
   });
 
-  it('converts an arrived PO to clearance with six steps', async () => {
-    const res = await agents.customs.post(`/api/pos/${poId}/clearance`);
+  it('opens one clearance per arrived consignment of a partial PO', async () => {
+    const po = (await agents.customs.get(`/api/pos/${poId}`)).body;
+    const [c1, c2] = po.consignments;
+    expect((await agents.customs.post(`/api/pos/${poId}/clearance`)).status).toBe(400); // must pick a consignment
+    expect((await agents.customs.post(`/api/pos/${poId}/clearance`).send({ consignment_id: c2.id })).status).toBe(400); // not arrived
+    const res = await agents.customs.post(`/api/pos/${poId}/clearance`).send({ consignment_id: c1.id });
     expect(res.status).toBe(201);
     expect(res.body.ref).toMatch(/^CLR-\d{4}-\d{4}$/);
+    expect(res.body.consignment_seq).toBe(1);
     clearanceId = res.body.id;
-    expect((await agents.customs.post(`/api/pos/${poId}/clearance`)).status).toBe(409);
+    expect((await agents.customs.post(`/api/pos/${poId}/clearance`).send({ consignment_id: c1.id })).status).toBe(409);
+    expect((await agents.logistics.patch(`/api/pos/${poId}/consignments/${c1.id}`).send({ arrived: false })).status).toBe(409);
     const clr = (await agents.customs.get(`/api/clearances/${clearanceId}`)).body;
+    expect(clr).toMatchObject({ po_number: 'PO-T-1', consignment_seq: 1, consignment_total: 2, bl_awb: 'BL-1' });
     expect(clr.activities.map((a: any) => a.name)).toEqual([
       'DO Payment', 'MOFA / Duty Exemption', 'BOE (Customs Declaration)', 'Duty Deposit', 'Port Charges', 'Freight Invoice',
     ]);
     expect(clr.activities[0].account_name).toBe('ALAAN Corporate Card');
+    const after = (await agents.customs.get(`/api/pos/${poId}`)).body;
+    expect(after.clearance_status).toBe('In Progress');
+    expect(after.consignments[0].clearance_ref).toBe(res.body.ref);
+    expect(after.consignments[1].clearance_ref).toBeNull();
   });
 
   it('records steps with receipts, refuses early completion, then posts costs', async () => {
@@ -126,6 +137,43 @@ describe('import workflow', () => {
     expect(csv.status).toBe(200);
     expect(csv.text).toContain('PRJ-07');
     expect(csv.text.trim().split('\n')).toHaveLength(5);
+  });
+});
+
+describe('partial shipment traceability', () => {
+  it('clears the second consignment separately and rolls up to the PO', async () => {
+    const po = (await agents.logistics.get('/api/pos?q=PO-T-1')).body[0];
+    expect(po.clearance_status).toBe('Partially Cleared');
+    const detail = (await agents.logistics.get(`/api/pos/${po.id}`)).body;
+    const c2 = detail.consignments[1];
+    await agents.logistics.patch(`/api/pos/${po.id}/consignments/${c2.id}`).send({ arrived: true });
+    const marked = (await agents.logistics.get(`/api/pos/${po.id}`)).body.consignments[1];
+    expect(marked).toMatchObject({ arrived: true, bl_awb: 'BL-2', vessel: 'MSC B', qty_pct: 40 }); // details kept
+    const res = await agents.customs.post(`/api/pos/${po.id}/clearance`).send({ consignment_id: c2.id });
+    expect(res.status).toBe(201);
+    const clr = (await agents.customs.get(`/api/clearances/${res.body.id}`)).body;
+    expect(clr.consignment_seq).toBe(2);
+    expect(clr.siblings.map((x: any) => x.consignment_seq)).toEqual([1]);
+    for (const a of clr.activities) {
+      await agents.customs.patch(`/api/activities/${a.id}`).field('status', 'done').field('reference', `C2-${a.seq}`).field('amount', '10');
+    }
+    expect((await agents.customs.post(`/api/clearances/${res.body.id}/complete`)).status).toBe(200);
+    const after = (await agents.logistics.get(`/api/pos/${po.id}`)).body;
+    expect(after.clearance_status).toBe('Cleared');
+    expect(after.clearances).toHaveLength(2);
+    const csv = (await agents.finance.get('/api/reports/postings.csv')).text;
+    expect(csv).toContain('PO-T-1,Consignment 2,');
+  });
+
+  it('clears a full shipment as a whole and moves it to consignment 1 on split', async () => {
+    const po = (await agents.logistics.get('/api/pos?q=PO-T-2')).body[0];
+    expect((await agents.customs.post(`/api/pos/${po.id}/clearance`)).status).toBe(400); // not arrived
+    await agents.logistics.patch(`/api/pos/${po.id}/shipment`).send({ ship_status: 'Arrived' });
+    const res = await agents.customs.post(`/api/pos/${po.id}/clearance`);
+    expect(res.status).toBe(201);
+    expect((await agents.logistics.post(`/api/pos/${po.id}/consignments`).send({ bl_awb: 'X' })).status).toBe(400);
+    const split = await agents.logistics.post(`/api/pos/${po.id}/split`);
+    expect(split.body.consignments[0]).toMatchObject({ seq: 1, clearance_ref: res.body.ref });
   });
 });
 

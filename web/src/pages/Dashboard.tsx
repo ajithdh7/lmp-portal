@@ -4,8 +4,8 @@ import { aedShort, Alert, DaysLeft, Kpi, Loading, ShipBadge, StatusBadge, useApi
 interface Dash {
   kpis: { active_pos: number; partial_pos: number; clearances_in_progress: number; clearances_cleared: number; active_sos: number; month_costs: number; month_projects: number };
   alerts: {
-    readyToClear: { id: number; po_number: string; vendor: string }[];
-    partialInProgress: { clearance_id: number; ref: string; po_number: string; vendor: string; arrived: number; total: number }[];
+    readyToClear: { id: number; po_number: string; vendor: string; consignment_seq: number | null }[];
+    partialInProgress: { id: number; po_number: string; vendor: string; arrived: number; total: number; clearance_count: number; cleared_count: number }[];
     overdue: { id: number; po_number: string; vendor: string; days: number; pending_consignments: number }[];
     soDueSoon: { id: number; so_number: string; customer: string; days_left: number }[];
   };
@@ -31,15 +31,17 @@ export function Dashboard() {
       </div>
 
       {alerts.readyToClear.map((p) => (
-        <Alert key={p.id} tone="a" icon="ti-info-circle">
-          <strong>Convert to clearance ready:</strong> {p.po_number} ({p.vendor}) has arrived and is awaiting clearance.{' '}
+        <Alert key={`${p.id}-${p.consignment_seq}`} tone="a" icon="ti-info-circle">
+          <strong>Convert to clearance ready:</strong> {p.po_number} ({p.vendor}){' '}
+          {p.consignment_seq ? `consignment ${p.consignment_seq} has arrived and needs its own clearance.` : 'has arrived and is awaiting clearance.'}{' '}
           <span className="lnk" onClick={() => nav(`/pos/${p.id}`)}>Open PO and convert →</span>
         </Alert>
       ))}
       {alerts.partialInProgress.map((c) => (
-        <Alert key={c.ref} tone="p" icon="ti-git-branch">
-          <strong>Partial shipment:</strong> {c.po_number} ({c.vendor}) — {c.arrived} of {c.total} consignments arrived. Clearance {c.ref} in progress.{' '}
-          <span className="lnk" onClick={() => nav(`/clearances/${c.clearance_id}`)}>View activities →</span>
+        <Alert key={c.id} tone="p" icon="ti-git-branch">
+          <strong>Partial shipment:</strong> {c.po_number} ({c.vendor}) — {c.arrived} of {c.total} consignments arrived,{' '}
+          {c.clearance_count} in clearance, {c.cleared_count} cleared.{' '}
+          <span className="lnk" onClick={() => nav(`/pos/${c.id}`)}>View consignments →</span>
         </Alert>
       ))}
       {alerts.overdue.map((p) => (

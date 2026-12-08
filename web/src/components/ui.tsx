@@ -23,6 +23,7 @@ export function ShipBadge({ s }: { s: string }) {
 export function StatusBadge({ s }: { s: string }) {
   if (s === 'Cleared' || s === 'Completed') return <Badge c="bs" icon="ti-circle-check">{s}</Badge>;
   if (s === 'In Progress') return <Badge c="bw" icon="ti-loader">{s}</Badge>;
+  if (s === 'Partially Cleared') return <Badge c="bp" icon="ti-git-branch">{s}</Badge>;
   return <Badge c="bn">{s}</Badge>;
 }
 export function DaysLeft({ d }: { d: number | null }) {

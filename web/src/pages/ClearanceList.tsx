@@ -20,19 +20,20 @@ export function ClearanceList() {
       <div className="card flush">
         {!data ? <Loading error={error} /> : (
           <table>
-            <thead><tr><th>Clearance ref</th><th>PO number</th><th>Vendor</th><th>Project</th><th>Officer</th><th>Opened</th><th>Activity progress</th><th className="num">Total cost</th><th>Status</th></tr></thead>
+            <thead><tr><th>Clearance ref</th><th>PO number</th><th>Consignment</th><th>Vendor</th><th>Project</th><th>Officer</th><th>Opened</th><th>Activity progress</th><th className="num">Total cost</th><th>Status</th></tr></thead>
             <tbody>
               {data.map((c) => (
                 <tr key={c.id} className="cl" onClick={() => nav(`/clearances/${c.id}`)}>
                   <td className="link">{c.ref}</td>
-                  <td style={{ fontWeight: 500 }}>{c.po_number} {c.is_partial && <Badge c="bp" icon="ti-git-branch">Partial</Badge>}</td>
+                  <td style={{ fontWeight: 500 }}>{c.po_number}</td>
+                  <td>{c.consignment_seq ? <Badge c="bp" icon="ti-git-branch">{c.consignment_seq} of {c.consignment_total}{c.bl_awb ? ` · ${c.bl_awb}` : ''}</Badge> : <Badge c="bn">Whole PO</Badge>}</td>
                   <td>{c.vendor}</td><td>{c.project_code}</td><td>{c.assigned_to_name ?? '—'}</td><td>{fmtDate(c.created_at)}</td>
                   <td><div className="row"><Progress value={pct(c.closed_steps, c.total_steps)} width={90} /><span className="small muted" style={{ fontWeight: 600 }}>{c.closed_steps}/{c.total_steps}</span></div></td>
                   <td className="num" style={{ fontWeight: 600 }}>{aed(c.total_cost)}</td>
                   <td><StatusBadge s={c.status} /></td>
                 </tr>
               ))}
-              {data.length === 0 && status && <tr><td colSpan={9} className="empty">No clearances with this status.</td></tr>}
+              {data.length === 0 && status && <tr><td colSpan={10} className="empty">No clearances with this status.</td></tr>}
             </tbody>
           </table>
         )}
