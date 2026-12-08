@@ -1,0 +1,30 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: lmp
+          POSTGRES_PASSWORD: lmp
+          POSTGRES_DB: lmp_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U lmp" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm run install:all
+      - run: npm run typecheck
+      - run: npm test
+        env:
+          TEST_DATABASE_URL: postgres://lmp:lmp@localhost:5432/lmp_test
+      - run: npm run build

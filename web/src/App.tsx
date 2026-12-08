@@ -1,0 +1,41 @@
+import { Navigate, Route, Routes } from 'react-router';
+import { useAuth } from './auth';
+import { Layout } from './components/Layout';
+import { Loading } from './components/ui';
+import { ClearanceDetail } from './pages/ClearanceDetail';
+import { ClearanceList } from './pages/ClearanceList';
+import { Dashboard } from './pages/Dashboard';
+import { ExportActivities } from './pages/ExportActivities';
+import { Login } from './pages/Login';
+import { PODetail } from './pages/PODetail';
+import { POList } from './pages/POList';
+import { Reports } from './pages/Reports';
+import { Settings } from './pages/Settings';
+import { SODetail } from './pages/SODetail';
+import { SOList } from './pages/SOList';
+import { Upload } from './pages/Upload';
+
+export function App() {
+  const { me, loading } = useAuth();
+  if (loading) return <Loading />;
+  if (!me) return <Login />;
+  return (
+    <Routes>
+      <Route element={<Layout />}>
+        <Route index element={<Dashboard />} />
+        <Route path="upload" element={<Upload />} />
+        <Route path="pos" element={<POList />} />
+        <Route path="pos/:id" element={<PODetail />} />
+        <Route path="clearances" element={<ClearanceList />} />
+        <Route path="clearances/:id" element={<ClearanceDetail />} />
+        <Route path="sos" element={<SOList />} />
+        <Route path="sos/:id" element={<SODetail />} />
+        <Route path="export-activities" element={<ExportActivities />} />
+        <Route path="export-activities/:id" element={<ExportActivities />} />
+        <Route path="reports" element={<Reports />} />
+        <Route path="settings" element={<Settings />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
+    </Routes>
+  );
+}

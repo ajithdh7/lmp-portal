@@ -1,0 +1,178 @@
+import bcrypt from 'bcryptjs';
+import { one, pool, tx } from './db.js';
+import { migrate } from './migrate.js';
+import { createActivities, postCosts } from './workflow.js';
+
+const ACCOUNTS: [string, string, 'IMPORT' | 'EXPORT' | 'BOTH'][] = [
+  ['ALAAN Corporate Card', 'Corporate Card', 'BOTH'],
+  ['Dubai Customs CDR', 'Government Portal', 'BOTH'],
+  ['Dubai Customs DR', 'Government Debit', 'IMPORT'],
+  ['DP World Account', 'Port Authority', 'BOTH'],
+  ['TT (Bank Transfer)', 'Bank Wire', 'BOTH'],
+  ['DCCI Prepaid Account', 'Chamber of Commerce', 'EXPORT'],
+];
+
+const IMPORT_STEPS: [string, string][] = [
+  ['DO Payment', 'ALAAN Corporate Card'],
+  ['MOFA / Duty Exemption', 'ALAAN Corporate Card'],
+  ['BOE (Customs Declaration)', 'Dubai Customs CDR'],
+  ['Duty Deposit', 'Dubai Customs DR'],
+  ['Port Charges', 'DP World Account'],
+  ['Freight Invoice', 'TT (Bank Transfer)'],
+];
+
+const EXPORT_STEPS: [string, string][] = [
+  ['BOE (Export Declaration)', 'Dubai Customs CDR'],
+  ['Port Charges', 'DP World Account'],
+  ['Freight Invoice', 'TT (Bank Transfer)'],
+  ['Certificate of Origin', 'DCCI Prepaid Account'],
+  ['GCC Certificate', 'ALAAN Corporate Card'],
+];
+
+/** Reference data every install needs. Safe to run repeatedly: it never overwrites edits made in Settings. */
+export async function seedBase(log = console.log) {
+  await tx(async (db) => {
+    for (const [code, description, cls] of [
+      ['IMPVAT', 'Import VAT / Customs Duty', 'IMPORT'],
+      ['EXPZERO', 'Export Zero-Rated', 'EXPORT'],
+      ['STD5', 'Standard Local 5%', 'LOCAL'],
+    ]) {
+      await db.query('INSERT INTO tax_codes (code, description, classification) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [code, description, cls]);
+    }
+    for (const [name, type, direction] of ACCOUNTS) {
+      await db.query('INSERT INTO payment_accounts (name, type, direction) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [name, type, direction]);
+    }
+    for (const [kind, steps] of [['IMPORT', IMPORT_STEPS], ['EXPORT', EXPORT_STEPS]] as const) {
+      for (const [i, [name, acct]] of steps.entries()) {
+        await db.query(
+          `INSERT INTO activity_templates (kind, seq, name, payment_account_id)
+           VALUES ($1,$2,$3,(SELECT id FROM payment_accounts WHERE name=$4)) ON CONFLICT DO NOTHING`,
+          [kind, i + 1, name, acct],
+        );
+      }
+    }
+    const { n } = (await one('SELECT count(*) AS n FROM users', [], db))!;
+    if (n === 0) {
+      const email = (process.env.ADMIN_EMAIL ?? 'admin@fabtech.ae').toLowerCase();
+      const password = process.env.ADMIN_PASSWORD ?? 'ChangeMe123!';
+      await db.query(`INSERT INTO users (name, email, role, password_hash) VALUES ('Administrator', $1, 'admin', $2)`, [
+        email, await bcrypt.hash(password, 10),
+      ]);
+      log(`created admin user ${email} (change the password after first sign-in)`);
+    }
+  });
+}
+
+const daysFromNow = (d: number) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
+
+/** Sample team and orders matching the original portal prototype, for demos and training. */
+export async function seedDemo(log = console.log) {
+  const exists = await one(`SELECT 1 FROM purchase_orders WHERE po_number = 'PO-2025-1041'`);
+  if (exists) {
+    log('demo data already present');
+    return;
+  }
+  const password = process.env.DEMO_PASSWORD ?? 'Fabtech@2025';
+  const hash = await bcrypt.hash(password, 10);
+  await tx(async (db) => {
+    for (const [name, email, role] of [
+      ['Jyothish', 'jyothish@fabtech.ae', 'admin'],
+      ['Jeffrey', 'jeffrey@fabtech.ae', 'customs'],
+      ['Glorian', 'glorian@fabtech.ae', 'logistics'],
+      ['Stephan', 'stephan@fabtech.ae', 'finance'],
+    ]) {
+      await db.query('INSERT INTO users (name, email, role, password_hash) VALUES ($1,$2,$3,$4) ON CONFLICT (email) DO NOTHING', [name, email, role, hash]);
+    }
+    const admin = (await one(`SELECT id FROM users WHERE email='jyothish@fabtech.ae'`, [], db))!.id;
+    const customs = (await one(`SELECT id FROM users WHERE email='jeffrey@fabtech.ae'`, [], db))!.id;
+
+    const po = async (n: string, vendor: string, inc: string, val: number, days: number, eta: number, proj: string, status: string, partial: boolean) =>
+      (await one(
+        `INSERT INTO purchase_orders (po_number, vendor, incoterms, value, po_date, eta, project_code, tax_code, ship_status, is_partial)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'IMPVAT',$8,$9) RETURNING id`,
+        [n, vendor, inc, val, daysFromNow(-days), daysFromNow(eta), proj, status, partial],
+        db,
+      ))!.id as number;
+    const cons = async (poId: number, rows: [string, string, number, number, string, boolean][]) => {
+      for (const [i, [bl, vessel, pct, eta, wt, ok]] of rows.entries()) {
+        await db.query('INSERT INTO po_consignments (po_id, seq, bl_awb, vessel, qty_pct, eta, weight, arrived, arrived_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [
+          poId, i + 1, bl, vessel, pct, daysFromNow(eta), wt, ok, ok ? new Date() : null,
+        ]);
+      }
+    };
+    const p1 = await po('PO-2025-1041', 'Siemens AG', 'CIF', 142000, 26, 4, 'PRJ-07', 'Partial', true);
+    await cons(p1, [['MSCA-789241', 'MSC Allegria', 60, -2, '4,200 kg', true], ['MSCA-789242', 'MSC Bellini', 40, 10, '2,800 kg', false]]);
+    const p2 = await po('PO-2025-0988', 'Bosch GmbH', 'FOB', 87500, 30, -1, 'PRJ-05', 'Arrived', false);
+    const p3 = await po('PO-2025-0944', 'Schneider Electric', 'EXW', 210000, 38, 20, 'PRJ-09', 'Partial', true);
+    await cons(p3, [['DHL-3391', 'DHL Air', 35, -5, '980 kg', true], ['DHL-3392', 'DHL Air', 35, 8, '980 kg', false], ['DHL-3393', 'DHL Air', 30, 20, '840 kg', false]]);
+    const p4 = await po('PO-2025-0901', 'ABB Ltd', 'DAP', 56000, 48, -12, 'PRJ-03', 'Arrived', false);
+    void p2;
+
+    const openClearance = async (poId: number) => {
+      const c = (await one(`INSERT INTO clearances (ref, po_id, assigned_to, created_by) VALUES ('tmp-' || gen_random_uuid(), $1, $2, $3) RETURNING id`, [poId, customs, admin], db))!;
+      const ref = `CLR-${new Date().getFullYear()}-${String(c.id).padStart(4, '0')}`;
+      await db.query('UPDATE clearances SET ref=$1 WHERE id=$2', [ref, c.id]);
+      await createActivities(db, 'IMPORT', { clearanceId: c.id });
+      return { id: c.id as number, ref };
+    };
+    const record = (where: string, id: number, seq: number, status: string, ref = '', amt: number | null = null) =>
+      db.query(`UPDATE activities SET status=$1, reference=$2, amount=$3, paid_on=$4, updated_by=$5 WHERE ${where}=$6 AND seq=$7`, [
+        status, ref, amt, status === 'done' ? daysFromNow(-3) : null, customs, id, seq,
+      ]);
+
+    const c1 = await openClearance(p1);
+    await record('clearance_id', c1.id, 1, 'done', 'DO-441', 850);
+    await record('clearance_id', c1.id, 2, 'done', 'MOFA-N/A', 0);
+    await record('clearance_id', c1.id, 3, 'done', 'BOE-7821', 4200);
+    await record('clearance_id', c1.id, 4, 'na');
+
+    const c4 = await openClearance(p4);
+    for (const [seq, ref, amt] of [[1, 'DO-388', 850], [2, 'MOFA-112', 0], [3, 'BOE-7710', 4200], [5, 'DPW-5531', 2100], [6, 'TT-90021', 14400]] as const) {
+      await record('clearance_id', c4.id, seq, 'done', ref, amt);
+    }
+    await record('clearance_id', c4.id, 4, 'na');
+    await postCosts(db, { direction: 'IMPORT', projectCode: 'PRJ-03', sourceRef: c4.ref, clearanceId: c4.id, userId: customs });
+    await db.query(`UPDATE clearances SET status='Cleared', cleared_by=$1, cleared_at=now() - interval '2 days', created_at=now() - interval '9 days' WHERE id=$2`, [customs, c4.id]);
+
+    const so = async (n: string, cust: string, dest: string, inc: string, val: number, ship: number, proj: string, partial: boolean) =>
+      (await one(
+        `INSERT INTO sales_orders (so_number, customer, destination, incoterms, value, ship_date, project_code, tax_code, is_partial)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'EXPZERO',$8) RETURNING id`,
+        [n, cust, dest, inc, val, daysFromNow(ship), proj, partial],
+        db,
+      ))!.id as number;
+    const s1 = await so('SO-2025-0512', 'Al Madina Corp', 'Saudi Arabia', 'DAP', 98000, 8, 'PRJ-06', true);
+    for (const [i, [boe, dep, ok]] of ([['EXBOE-001', -2, true], ['EXBOE-002', 8, false]] as const).entries()) {
+      await db.query('INSERT INTO so_consignments (so_id, seq, boe, carrier, qty_pct, dispatch_date, weight, shipped, shipped_at) VALUES ($1,$2,$3,$4,50,$5,$6,$7,$8)', [
+        s1, i + 1, boe, 'Agility', daysFromNow(dep), '3,100 kg', ok, ok ? new Date() : null,
+      ]);
+    }
+    await createActivities(db, 'EXPORT', { soId: s1 });
+    await record('so_id', s1, 1, 'done', 'EXBOE-339', 0);
+    await record('so_id', s1, 2, 'done', 'DPW-991', 1100);
+    await db.query(`UPDATE sales_orders SET doc_status='In Progress' WHERE id=$1`, [s1]);
+
+    await so('SO-2025-0488', 'Gulf Trading LLC', 'Kuwait', 'FOB', 45000, 18, 'PRJ-04', false);
+
+    const s3 = await so('SO-2025-0455', 'Riyadh Industries', 'Saudi Arabia', 'CIF', 178000, 5, 'PRJ-08', false);
+    await createActivities(db, 'EXPORT', { soId: s3 });
+    for (const [seq, amt] of [[1, 0], [2, 1200], [3, 9800], [4, 450], [5, 0]] as const) {
+      await record('so_id', s3, seq, 'done', `REF-EXP-${seq}`, amt);
+    }
+    await postCosts(db, { direction: 'EXPORT', projectCode: 'PRJ-08', sourceRef: 'SO-2025-0455', soId: s3, userId: customs });
+    await db.query(`UPDATE sales_orders SET doc_status='Completed', completed_by=$1, completed_at=now() WHERE id=$2`, [customs, s3]);
+  });
+  log(`demo data loaded; demo users jyothish/jeffrey/glorian/stephan@fabtech.ae use password ${password}`);
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  (async () => {
+    await migrate();
+    await seedBase();
+    if (process.argv.includes('--demo')) await seedDemo();
+    await pool.end();
+  })().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
