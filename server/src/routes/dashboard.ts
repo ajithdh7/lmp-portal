@@ -35,16 +35,17 @@ dashboardRouter.get('/', async (_req, res) => {
   // Incoterm follow-up (FR-IMP-003..005) for shipments that have not fully arrived.
   const open = await query(`SELECT * FROM po_overview WHERE ship_status <> 'Arrived' ORDER BY po_number`);
   const fu = await followupsFor(open);
-  const freightToArrange: any[] = [], supplierToReview: any[] = [], awaitingSupplier: any[] = [], preFiling: any[] = [];
+  const freightToArrange: any[] = [], quotesToAward: any[] = [], supplierToReview: any[] = [], awaitingSupplier: any[] = [], preFiling: any[] = [];
   for (const p of open) {
     for (const t of fu.get(p.id)?.targets ?? []) {
       const row = { id: p.id, po_number: p.po_number, vendor: p.vendor, incoterms: p.incoterms, consignment_seq: t.seq, eta: t.eta, days_to_eta: t.days_to_eta };
       if (t.state === 'freight_to_arrange' || t.state === 'unknown_incoterm') freightToArrange.push({ ...row, reason: t.label });
       if (t.state === 'supplier_submitted') supplierToReview.push(row);
+      if (t.state === 'quotes_in') quotesToAward.push(row);
       if (t.state === 'awaiting_supplier_link') awaitingSupplier.push(row);
       if (t.prefiling) preFiling.push(row);
     }
   }
-  kpis.followup_actions = freightToArrange.length + supplierToReview.length + awaitingSupplier.length;
-  res.json({ kpis, alerts: { readyToClear, partialInProgress, overdue, soDueSoon, freightToArrange, supplierToReview, awaitingSupplier, preFiling }, pos, sos });
+  kpis.followup_actions = freightToArrange.length + quotesToAward.length + supplierToReview.length + awaitingSupplier.length;
+  res.json({ kpis, alerts: { readyToClear, partialInProgress, overdue, soDueSoon, freightToArrange, quotesToAward, supplierToReview, awaitingSupplier, preFiling }, pos, sos });
 });

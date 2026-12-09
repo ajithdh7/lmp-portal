@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { api, fileUrl } from '../api';
 import { useAuth } from '../auth';
-import type { Booking, Forwarder, FollowupTarget, PO, SupplierNotice } from '../types';
+import type { Booking, Forwarder, FollowupTarget, PO, Rfq, SupplierNotice } from '../types';
+import { QuotesModal, RfqModal, RfqSendModal } from './Rfq';
 import { CommunicationLog, SendMessageModal, SentStatus } from './SendMessage';
 import { Alert, Badge, Field, fmtDate, Modal, useAction, useApi, useToast } from './ui';
 
@@ -20,6 +21,10 @@ export function ShipmentFollowup({ po, onChange }: { po: PO; onChange: (po: PO) 
   const [confirm, setConfirm] = useState<Booking | null>(null);
   const [link, setLink] = useState<FollowupTarget | null>(null);
   const [review, setReview] = useState<SupplierNotice | null>(null);
+  const [rfqNew, setRfqNew] = useState<FollowupTarget | null>(null);
+  const [rfqSend, setRfqSend] = useState<Rfq | null>(null);
+  const [quotes, setQuotes] = useState<number | null>(null);
+  const quotesRfq = quotes ? po.rfqs?.find((x) => x.id === quotes) ?? null : null;
   const [send, setSend] = useState<{ kind: 'bookings' | 'supplier-links'; refId: number; title: string } | null>(null);
   const sendBooking = (b: Booking) => setSend({ kind: 'bookings', refId: b.id, title: `Send booking request to ${b.forwarder_name}` });
   const sendLink = (n: SupplierNotice) => setSend({ kind: 'supplier-links', refId: n.id, title: `Email shipment notification link to ${po.vendor}` });
@@ -67,6 +72,8 @@ export function ShipmentFollowup({ po, onChange }: { po: PO; onChange: (po: PO) 
               // The full notice (with its files) comes from the PO's notice list.
               const n = t.notice ? po.supplier_notices?.find((x) => x.id === t.notice!.id) ?? t.notice : null;
               const cons = po.consignments?.find((c) => c.id === t.consignment_id);
+              const rq = !b ? po.rfqs?.find((x) => x.status === 'Open' && (x.consignment_id ?? null) === (t.consignment_id ?? null)) ?? null : null;
+              const rqQuoted = rq ? rq.recipients.filter((x) => x.quote_amount !== null).length : 0;
               const etd = cons ? cons.etd : po.etd;
               return (
                 <tr key={t.consignment_id ?? 0}>
@@ -87,13 +94,24 @@ export function ShipmentFollowup({ po, onChange }: { po: PO; onChange: (po: PO) 
                           : <><div>{n.supplier_email || 'Link created'} · expires {fmtDate(n.expires_at)}</div>{n.status === 'Correction Requested' && <div className="muted">Asked: “{n.review_note}”</div>}<SentStatus m={n.last_message} /></>}
                       </>
                     )}
-                    {!b && !n && <span className="muted">—</span>}
+                    {fu.workflow === 'booking' && rq && (
+                      <>
+                        <div><strong>Quote request to {rq.recipients.length} forwarder{rq.recipients.length === 1 ? '' : 's'}</strong> · {rq.mode} · {rq.origin} → {rq.destination}</div>
+                        <div className="muted">{rqQuoted}/{rq.recipients.length} quoted{rq.quote_due && ` · due ${fmtDate(rq.quote_due)}`}{rq.packing_name && <> · <i className="ti ti-paperclip" />{rq.packing_name}</>}</div>
+                        {rq.last_message ? <SentStatus m={rq.last_message} /> : <div style={{ color: 'var(--warning)' }}>Not sent yet</div>}
+                      </>
+                    )}
+                    {!b && !n && !rq && <span className="muted">—</span>}
                   </td>
                   <td className="small">{fmtDate(etd)} → {fmtDate(t.eta)}</td>
                   <td className="num">
                     {editable && t.state !== 'arrived' && rule && (
                       <div className="row" style={{ justifyContent: 'flex-end' }}>
-                        {fu.workflow === 'booking' && !b && <button className="btn btn-p btn-sm" onClick={() => setBooking(t)}><i className="ti ti-truck-delivery" />Book forwarder</button>}
+                        {fu.workflow === 'booking' && !b && !rq && <button className="btn btn-p btn-sm" onClick={() => setRfqNew(t)}><i className="ti ti-file-dollar" />Request quotes</button>}
+                        {fu.workflow === 'booking' && !b && !rq && <button className="btn btn-sm" onClick={() => setBooking(t)}><i className="ti ti-truck-delivery" />Book directly</button>}
+                        {rq && <button className={`btn btn-sm ${rq.last_message ? '' : 'btn-p'}`} onClick={() => setRfqSend(rq)}><i className="ti ti-send" />{rq.last_message ? 'Send again' : 'Send RFQ'}</button>}
+                        {rq && <button className={`btn btn-sm ${rq.last_message && rqQuoted === rq.recipients.length ? 'btn-p' : ''}`} onClick={() => setQuotes(rq.id)}><i className="ti ti-scale" />Quotes ({rqQuoted}/{rq.recipients.length})</button>}
+                        {rq && <button className="btn btn-sm" disabled={busy} onClick={() => act(() => api.post<PO>(`/pos/${po.id}/rfqs/${rq.id}/cancel`), 'Quote request cancelled')}>Cancel</button>}
                         {fu.workflow === 'booking' && b?.status === 'Requested' && <button className={`btn btn-sm ${b.last_message ? '' : 'btn-p'}`} onClick={() => sendBooking(b)}><i className="ti ti-send" />{b.last_message ? 'Send again' : 'Send to forwarder'}</button>}
                         {fu.workflow === 'booking' && b?.status === 'Requested' && <button className="btn btn-s btn-sm" onClick={() => setConfirm(b)}><i className="ti ti-check" />Log confirmation</button>}
                         {fu.workflow === 'booking' && b && <button className="btn btn-sm" disabled={busy} onClick={() => act(() => api.post<PO>(`/pos/${po.id}/bookings/${b.id}/cancel`), 'Booking cancelled')}>Cancel</button>}
@@ -148,6 +166,17 @@ export function ShipmentFollowup({ po, onChange }: { po: PO; onChange: (po: PO) 
         onChange(r); setBooking(null);
         // Straight on to sending the request, so it is not forgotten.
         const nb = r.bookings?.find((x) => x.status === 'Requested' && x.consignment_id === booking.consignment_id);
+        if (nb) sendBooking(nb);
+      }} />}
+      {rfqNew && <RfqModal po={po} target={rfqNew} onClose={() => setRfqNew(null)} onSaved={(r) => {
+        onChange(r); setRfqNew(null);
+        const nr = r.rfqs?.find((x) => x.status === 'Open' && (x.consignment_id ?? null) === (rfqNew.consignment_id ?? null));
+        if (nr) setRfqSend(nr);
+      }} />}
+      {rfqSend && <RfqSendModal po={po} rfq={rfqSend} onClose={() => setRfqSend(null)} onSaved={onChange} />}
+      {quotesRfq && <QuotesModal po={po} rfq={quotesRfq} onClose={() => setQuotes(null)} onSaved={onChange} onAwarded={(r) => {
+        onChange(r); setQuotes(null);
+        const nb = r.bookings?.find((x) => x.status === 'Requested' && (x.consignment_id ?? null) === (quotesRfq.consignment_id ?? null));
         if (nb) sendBooking(nb);
       }} />}
       {confirm && <ConfirmBookingModal po={po} booking={confirm} onClose={() => setConfirm(null)} onSaved={(r) => { onChange(r); setConfirm(null); }} />}

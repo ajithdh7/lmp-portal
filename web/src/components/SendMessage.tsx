@@ -78,7 +78,7 @@ export function CommunicationLog({ messages }: { messages: OutboundMessage[] }) 
               <Fragment key={m.id}>
                 <tr className="cl" onClick={() => setOpen(open === m.id ? null : m.id)}>
                   <td className="small">{fmtDateTime(m.created_at)}</td>
-                  <td>{m.kind === 'booking_request' ? 'Booking request' : 'Supplier link'}<div className="small muted">{m.subject}</div></td>
+                  <td>{m.kind === 'booking_request' ? 'Booking request' : m.kind === 'rfq' ? 'Quote request' : 'Supplier link'}<div className="small muted">{m.subject}{m.attachments && <> · <i className="ti ti-paperclip" />{m.attachments}</>}</div></td>
                   <td className="small">{m.to_addr || '—'}</td>
                   <td>{m.status === 'sent' ? <Badge c="bs" icon="ti-mail-check">Sent by LMP</Badge>
                     : m.status === 'failed' ? <Badge c="bd" icon="ti-alert-triangle">Failed</Badge>

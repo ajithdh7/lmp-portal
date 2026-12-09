@@ -22,10 +22,10 @@ function transport(): Transporter | null {
 export const mailEnabled = () => transport() !== null;
 export const mailFrom = () => process.env.MAIL_FROM ?? process.env.SMTP_USER ?? 'lmp@localhost';
 
-export async function sendMail(m: { to: string; cc?: string; replyTo?: string; subject: string; text: string }) {
+export async function sendMail(m: { to: string; cc?: string; replyTo?: string; subject: string; text: string; attachments?: { filename: string; path: string; contentType?: string }[] }) {
   const t = transport();
   if (!t) throw new Error('Email sending is not set up');
-  return t.sendMail({ from: mailFrom(), to: m.to, cc: m.cc || undefined, replyTo: m.replyTo || undefined, subject: m.subject, text: m.text });
+  return t.sendMail({ from: mailFrom(), to: m.to, cc: m.cc || undefined, replyTo: m.replyTo || undefined, subject: m.subject, text: m.text, attachments: m.attachments });
 }
 
 /** Tests switch the transport through the environment; this forgets the cached one. */

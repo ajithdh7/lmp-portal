@@ -15,7 +15,7 @@ export interface PO {
   days_outstanding: number; consignment_count: number; arrived_count: number;
   bl_awb: string; vessel: string; etd: string | null; ship_date: string | null;
   logistics_officer_id: number | null; logistics_officer_name: string | null;
-  followup?: Followup; bookings?: Booking[]; supplier_notices?: SupplierNotice[]; messages?: OutboundMessage[];
+  followup?: Followup; bookings?: Booking[]; supplier_notices?: SupplierNotice[]; messages?: OutboundMessage[]; rfqs?: Rfq[];
   consignments?: POConsignment[]; clearances?: POClearance[]; documents?: Doc[];
 }
 
@@ -48,7 +48,8 @@ export interface SupplierNotice {
   last_message?: OutboundMessage | null;
 }
 export interface OutboundMessage {
-  id: number; booking_id: number | null; notice_id: number | null; kind: 'booking_request' | 'supplier_link'; method: 'lmp_email' | 'outlook';
+  id: number; booking_id: number | null; notice_id: number | null; rfq_id: number | null; kind: 'booking_request' | 'supplier_link' | 'rfq'; method: 'lmp_email' | 'outlook';
+  attachments: string;
   status: 'sent' | 'failed' | 'prepared'; to_addr: string; cc_addr: string; subject: string; body: string; error: string;
   sent_by_name: string | null; created_at: string;
 }
@@ -89,3 +90,14 @@ export interface SOConsignment { id: number; seq: number; boe: string; carrier: 
 
 export interface PaymentAccount { id: number; name: string; type: string; direction: 'IMPORT' | 'EXPORT' | 'BOTH'; active: boolean }
 export interface TaxCode { code: string; description: string; classification: 'IMPORT' | 'EXPORT' | 'LOCAL' }
+
+export interface RfqRecipient {
+  id: number; rfq_id: number; forwarder_id: number; name: string; email: string; quote_amount: number | null; quote_currency: string;
+  transit_days: number | null; valid_until: string | null; quote_notes: string; quoted_at: string | null; awarded: boolean;
+}
+export interface Rfq {
+  id: number; po_id: number; consignment_id: number | null; consignment_seq: number | null; status: 'Open' | 'Awarded' | 'Cancelled';
+  mode: 'Sea' | 'Air' | 'Road'; origin: string; destination: string; cargo_ready_date: string | null; cargo_details: string; quote_due: string | null;
+  packing_list_file_id: number | null; packing_name: string | null; booking_id: number | null; created_by_name: string | null; created_at: string;
+  recipients: RfqRecipient[]; last_message: OutboundMessage | null; sent_count: number;
+}

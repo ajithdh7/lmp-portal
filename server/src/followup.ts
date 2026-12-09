@@ -46,6 +46,7 @@ export interface TargetFollowup {
   prefiling: boolean;
   booking: any | null;
   notice: any | null;
+  rfq: any | null;
 }
 export interface Followup {
   incoterm: string;
@@ -61,16 +62,22 @@ export interface Followup {
 
 // Lower rank = shown first when a PO has several shipments in different states.
 const RANK: Record<string, number> = {
-  unknown_incoterm: 0, freight_to_arrange: 1, supplier_submitted: 2, awaiting_supplier_link: 3, correction_requested: 4,
+  unknown_incoterm: 0, freight_to_arrange: 1, quotes_in: 2, supplier_submitted: 2, quotes_requested: 5, awaiting_supplier_link: 3, correction_requested: 4,
   awaiting_supplier: 5, booking_requested: 6, monitor_arrival: 7, booked: 8, supplier_confirmed: 9, arrived: 10,
 };
 
 const daysUntil = (d: string | null) => (d ? Math.round((Date.parse(d + 'T00:00:00Z') - Date.parse(new Date().toISOString().slice(0, 10) + 'T00:00:00Z')) / 86400000) : null);
 
-function targetState(rule: IncotermRule | null, arrived: boolean, booking: any, notice: any): Pick<TargetFollowup, 'state' | 'label' | 'tone' | 'needs_action'> {
+function targetState(rule: IncotermRule | null, arrived: boolean, booking: any, notice: any, rfq: any): Pick<TargetFollowup, 'state' | 'label' | 'tone' | 'needs_action'> {
   if (arrived) return { state: 'arrived', label: 'Arrived', tone: 'bs', needs_action: false };
   if (!rule) return { state: 'unknown_incoterm', label: 'Incoterm missing — set it to route follow-up', tone: 'bd', needs_action: true };
   if (rule.workflow === 'booking') {
+    if (!booking && rfq) {
+      const q = `${rfq.quoted}/${rfq.total} quoted`;
+      return rfq.quoted > 0 && rfq.quoted === rfq.total
+        ? { state: 'quotes_in', label: `Quotes in (${q}) — award`, tone: 'ba', needs_action: true }
+        : { state: 'quotes_requested', label: `Quotes requested · ${q}`, tone: 'bw', needs_action: false };
+    }
     if (!booking) return { state: 'freight_to_arrange', label: 'Freight to arrange', tone: 'bd', needs_action: true };
     if (booking.status === 'Requested') return { state: 'booking_requested', label: `Booking requested · ${booking.forwarder_name}`, tone: 'bw', needs_action: false };
     return { state: 'booked', label: `Booked · ${booking.forwarder_name}${booking.booking_ref ? ` · ${booking.booking_ref}` : ''}`, tone: 'bs', needs_action: false };
@@ -101,7 +108,12 @@ export async function followupsFor(pos: any[], db: Db = pool): Promise<Map<numbe
   const notices = await query(
     `SELECT DISTINCT ON (po_id, COALESCE(consignment_id, 0)) * FROM supplier_notifications
      WHERE po_id = ANY($1) AND status <> 'Revoked' ORDER BY po_id, COALESCE(consignment_id, 0), id DESC`, [ids], db);
+  const rfqs = await query(
+    `SELECT r.id, r.po_id, r.consignment_id, count(x.id)::int AS total, count(x.quote_amount)::int AS quoted
+     FROM freight_rfqs r JOIN freight_rfq_recipients x ON x.rfq_id = r.id WHERE r.po_id = ANY($1) AND r.status = 'Open'
+     GROUP BY r.id`, [ids], db);
   const key = (poId: number, cid: number | null) => `${poId}:${cid ?? 0}`;
+  const rMap = new Map(rfqs.map((r) => [key(r.po_id, r.consignment_id), r]));
   const bMap = new Map(bookings.map((b) => [key(b.po_id, b.consignment_id), b]));
   const nMap = new Map(notices.map((n) => [key(n.po_id, n.consignment_id), n]));
 
@@ -113,9 +125,10 @@ export async function followupsFor(pos: any[], db: Db = pool): Promise<Map<numbe
     const targets: TargetFollowup[] = shipments.map((s) => {
       const booking = bMap.get(key(po.id, s.consignment_id)) ?? null;
       const notice = nMap.get(key(po.id, s.consignment_id)) ?? null;
+      const rfq = rMap.get(key(po.id, s.consignment_id)) ?? null;
       const days = daysUntil(s.eta);
       return {
-        ...s, ...targetState(rule, s.arrived, booking, notice), days_to_eta: days,
+        ...s, ...targetState(rule, s.arrived, booking, notice, rfq), days_to_eta: days, rfq,
         prefiling: !s.arrived && days !== null && days >= 0 && days <= PREFILING_DAYS, booking, notice,
       };
     });

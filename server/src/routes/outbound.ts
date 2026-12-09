@@ -93,30 +93,28 @@ async function supplierMessage(req: Request, poId: number, noticeId: number, use
 const build = (req: Request, kind: string, poId: number, refId: number) =>
   kind === 'bookings' ? bookingMessage(poId, refId, req.user!.id) : supplierMessage(req, poId, refId, req.user!.id);
 
-const kindParam = (k: string) => {
-  if (k !== 'bookings' && k !== 'supplier-links') throw notFound('Message');
-  return k;
-};
-
-// Preview of the message, and whether LMP can send it itself.
-outboundRouter.get('/:id/:kind/:ref/message', lo, async (req, res) => {
-  const m = await build(req, kindParam(req.params.kind as string), Number(req.params.id), Number(req.params.ref));
-  res.json({ to: m.to, cc: m.cc, subject: m.subject, body: m.text, missing: m.missing, can_send: mailEnabled() });
-});
 
 const sendSchema = z.object({
   method: z.enum(['lmp_email', 'outlook']),
   to: z.union([z.literal(''), z.string().trim().email('Enter a valid recipient email')]).optional(),
 });
 
+for (const kind of ['bookings', 'supplier-links']) {
+// Preview of the message, and whether LMP can send it itself.
+outboundRouter.get(`/:id/${kind}/:ref/message`, lo, async (req, res) => {
+  const m = await build(req, kind, Number(req.params.id), Number(req.params.ref));
+  res.json({ to: m.to, cc: m.cc, subject: m.subject, body: m.text, missing: m.missing, can_send: mailEnabled() });
+});
+
+
 /**
  * method lmp_email: LMP sends it now. method outlook: the user opens it in their own mail app; LMP records
  * that it was prepared (it cannot see whether it was actually sent).
  */
-outboundRouter.post('/:id/:kind/:ref/message', lo, async (req, res) => {
+outboundRouter.post(`/:id/${kind}/:ref/message`, lo, async (req, res) => {
   const poId = Number(req.params.id);
   const b = sendSchema.parse(req.body);
-  const m = await build(req, kindParam(req.params.kind as string), poId, Number(req.params.ref));
+  const m = await build(req, kind, poId, Number(req.params.ref));
   const to = b.to || m.to;
   if (b.method === 'lmp_email' && !to) throw new HttpError(400, m.missing || 'Enter the recipient email');
   if (b.method === 'lmp_email' && !mailEnabled()) throw new HttpError(400, 'Email sending is not set up yet. Use "Open in Outlook" for now.');
@@ -138,3 +136,4 @@ outboundRouter.post('/:id/:kind/:ref/message', lo, async (req, res) => {
   if (status === 'failed') throw new HttpError(502, `The email could not be sent: ${error}. Nothing was delivered; try again or use Outlook.`);
   res.json(await loadPO(poId));
 });
+}

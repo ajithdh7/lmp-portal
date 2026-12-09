@@ -171,3 +171,11 @@ label.btn.disabled{opacity:.55;pointer-events:none}
 .sent-none{color:var(--danger)}
 .sent-ok{color:var(--success)}
 .sent-prep{color:var(--warning)}
+.ff-pick{display:grid;grid-template-columns:1fr 1fr;gap:6px;max-height:220px;overflow:auto}
+.ff-opt{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius);cursor:pointer;font-size:12px;background:#fff}
+.ff-opt.on{border-color:var(--accent);background:#eff6ff}
+.ff-opt input{margin-top:2px}
+table.qt td{vertical-align:middle}
+table.qt td:first-child{min-width:190px}
+table.qt tr.low td{background:#f0fdf4}
+.modal.wide{max-width:980px;width:96vw}

@@ -398,3 +398,65 @@ describe('sending booking requests and supplier links', () => {
     delete process.env.MAIL_TRANSPORT; resetMailer();
   });
 });
+
+describe('freight forwarder request for quotation', () => {
+  it('sends one RFQ to several forwarders with the packing list, records quotes and awards a booking', async () => {
+    const CSV = [
+      'DocNum,CardName,DocDate,DocDueDate,DocTotal,Incoterms,Project,TaxCode',
+      'PO-R-1,Danfoss,2025-07-01,2099-08-10,5000,FOB,PRJ-11,IMPVAT',
+      'PO-R-2,Hitachi,2025-07-01,2099-08-10,9000,CIF,PRJ-07,IMPVAT',
+    ].join('\n');
+    expect((await agents.logistics.post('/api/uploads').field('type', 'PO').attach('file', Buffer.from(CSV), 'po.csv')).status).toBe(201);
+    const list = (await agents.logistics.get('/api/pos?q=PO-R-')).body;
+    const fob = list.find((p: any) => p.po_number === 'PO-R-1').id;
+    const cif = list.find((p: any) => p.po_number === 'PO-R-2').id;
+    const ffs: number[] = [];
+    for (const [name, email] of [['RFQ One', 'one@ff.example'], ['RFQ Two', 'two@ff.example'], ['RFQ NoMail', '']]) {
+      ffs.push((await agents.admin.post('/api/settings/forwarders').send({ name, email })).body.id);
+    }
+    const form = (po: number, ids: number[]) => agents.logistics.post(`/api/pos/${po}/rfqs`)
+      .field('forwarder_ids', ids.join(',')).field('mode', 'Sea').field('origin', 'Aarhus').field('destination', 'Jebel Ali')
+      .field('cargo_ready_date', '2099-07-20').field('quote_due', '2099-07-10').field('cargo_details', '1x20ft');
+    expect((await form(fob, [])).status).toBe(400);
+    expect((await form(cif, [ffs[0]])).status).toBe(400); // supplier arranges freight
+    expect((await form(fob, [ffs[0]]).attach('packing_list', Buffer.from('MZ'), { filename: 'x.exe', contentType: 'application/x-msdownload' })).status).toBe(400);
+    let r = await form(fob, ffs).attach('packing_list', Buffer.from('%PDF packing'), { filename: 'PL-7781.pdf', contentType: 'application/pdf' });
+    expect(r.status).toBe(201);
+    expect(r.body.documents.some((d: any) => d.doc_type === 'Packing List' && d.original_name === 'PL-7781.pdf')).toBe(true);
+    expect(r.body.followup).toMatchObject({ state: 'quotes_requested', label: 'Quotes requested · 0/3 quoted' });
+    expect((await form(fob, [ffs[0]])).status).toBe(409); // one open RFQ per shipment
+    const rfq = r.body.rfqs[0];
+
+    // Preview, then send by LMP email: one separate email per forwarder, the one without email is reported.
+    const msg = (await agents.logistics.get(`/api/pos/${fob}/rfqs/${rfq.id}/message`)).body;
+    expect(msg).toMatchObject({ attachment: 'PL-7781.pdf' });
+    expect(msg.recipients).toHaveLength(3);
+    expect(msg.body).toContain('Packing list: attached (PL-7781.pdf)');
+    process.env.MAIL_TRANSPORT = 'json'; resetMailer();
+    r = await agents.logistics.post(`/api/pos/${fob}/rfqs/${rfq.id}/send`).send({ method: 'lmp_email' });
+    expect(r.body.summary).toEqual({ sent: ['RFQ One', 'RFQ Two'], failed: [], no_email: ['RFQ NoMail'] });
+    const sent = r.body.po.messages.filter((m: any) => m.kind === 'rfq');
+    expect(sent.map((m: any) => m.to_addr).sort()).toEqual(['one@ff.example', 'two@ff.example']);
+    expect(sent[0].attachments).toBe('PL-7781.pdf');
+    expect(r.body.po.rfqs[0].sent_count).toBe(2);
+    delete process.env.MAIL_TRANSPORT; resetMailer();
+
+    // Quotes, then award the cheapest: a booking request is created with the cargo details.
+    const rec = (name: string) => r.body.po.rfqs[0].recipients.find((x: any) => x.name === name).id;
+    const one = rec('RFQ One'), two = rec('RFQ Two'), none = rec('RFQ NoMail');
+    expect((await agents.logistics.post(`/api/pos/${fob}/rfqs/${rfq.id}/award`).send({ recipient_id: one })).status).toBe(400); // no quote yet
+    expect((await agents.logistics.put(`/api/pos/${fob}/rfqs/${rfq.id}/quotes/${one}`).send({ quote_amount: 0 })).status).toBe(400);
+    await agents.logistics.put(`/api/pos/${fob}/rfqs/${rfq.id}/quotes/${one}`).send({ quote_amount: 4200, transit_days: 18 });
+    await agents.logistics.put(`/api/pos/${fob}/rfqs/${rfq.id}/quotes/${two}`).send({ quote_amount: 3900, quote_currency: 'usd', transit_days: 21 });
+    r = await agents.logistics.put(`/api/pos/${fob}/rfqs/${rfq.id}/quotes/${none}`).send({ quote_amount: 4500 });
+    expect(r.body.followup.state).toBe('quotes_in');
+    expect(r.body.rfqs[0].recipients.find((x: any) => x.name === 'RFQ Two')).toMatchObject({ quote_amount: 3900, quote_currency: 'USD' });
+    expect((await agents.logistics.get('/api/dashboard')).body.alerts.quotesToAward.some((x: any) => x.po_number === 'PO-R-1')).toBe(true);
+    r = await agents.logistics.post(`/api/pos/${fob}/rfqs/${rfq.id}/award`).send({ recipient_id: one });
+    expect(r.body.rfqs[0]).toMatchObject({ status: 'Awarded' });
+    expect(r.body.bookings[0]).toMatchObject({ status: 'Requested', forwarder_name: 'RFQ One', origin: 'Aarhus', destination: 'Jebel Ali' });
+    expect(r.body.bookings[0].cargo_details).toContain('Quoted AED 4,200, 18 days transit');
+    expect(r.body.followup.state).toBe('booking_requested');
+    expect((await agents.logistics.put(`/api/pos/${fob}/rfqs/${rfq.id}/quotes/${two}`).send({ quote_amount: 1 })).status).toBe(400);
+  });
+});

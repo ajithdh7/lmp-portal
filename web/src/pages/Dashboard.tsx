@@ -11,7 +11,7 @@ interface Dash {
     partialInProgress: { id: number; po_number: string; vendor: string; arrived: number; total: number; clearance_count: number; cleared_count: number }[];
     overdue: { id: number; po_number: string; vendor: string; days: number; pending_consignments: number }[];
     soDueSoon: { id: number; so_number: string; customer: string; days_left: number }[];
-    freightToArrange: FuRow[]; supplierToReview: FuRow[]; awaitingSupplier: FuRow[]; preFiling: FuRow[];
+    freightToArrange: FuRow[]; supplierToReview: FuRow[]; awaitingSupplier: FuRow[]; preFiling: FuRow[]; quotesToAward?: FuRow[];
   };
   pos: { id: number; po_number: string; vendor: string; ship_status: string; clearance_status: string }[];
   sos: { id: number; so_number: string; customer: string; doc_status: string; days_left: number | null }[];
@@ -38,6 +38,12 @@ export function Dashboard() {
         <Alert key={`pf-${r.id}-${r.consignment_seq}`} tone="w" icon="ti-alarm">
           <strong>Customs pre-filing:</strong> {what(r)} arrives {r.days_to_eta === 0 ? 'today' : `in ${r.days_to_eta} day${r.days_to_eta === 1 ? '' : 's'}`} ({fmtDate(r.eta)}). Prepare the pre-filing now.{' '}
           <span className="lnk" onClick={() => nav(`/pos/${r.id}`)}>Open PO →</span>
+        </Alert>
+      ))}
+      {(alerts.quotesToAward ?? []).map((r) => (
+        <Alert key={`qa-${r.id}-${r.consignment_seq}`} tone="s" icon="ti-scale">
+          <strong>All freight quotes received:</strong> {what(r)} — compare the quotes and award a forwarder.{' '}
+          <span className="lnk" onClick={() => nav(`/pos/${r.id}`)}>Compare →</span>
         </Alert>
       ))}
       {alerts.supplierToReview.map((r) => (

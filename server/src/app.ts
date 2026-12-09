@@ -15,6 +15,7 @@ import { filesRouter } from './routes/files.js';
 import { followupRouter } from './routes/followup.js';
 import { notificationsRouter } from './routes/notifications.js';
 import { outboundRouter } from './routes/outbound.js';
+import { rfqRouter } from './routes/rfq.js';
 import { posRouter } from './routes/pos.js';
 import { reportsRouter } from './routes/reports.js';
 import { settingsRouter } from './routes/settings.js';
@@ -43,6 +44,7 @@ export function createApp({ logRequests = true, webDir }: { logRequests?: boolea
   app.use('/api/pos', posRouter);
   app.use('/api/pos', followupRouter);
   app.use('/api/pos', outboundRouter);
+  app.use('/api/pos', rfqRouter);
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/clearances', clearancesRouter);
   app.use('/api/sos', sosRouter);
