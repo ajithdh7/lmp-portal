@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { query, one } from '../db.js';
+import { CostFilters, report, workbook } from '../costReport.js';
 
 export const reportsRouter = Router();
 
@@ -94,4 +95,40 @@ reportsRouter.get('/postings.csv', async (req, res) => {
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="LMP_cost_postings_${new Date().toISOString().slice(0, 10)}.csv"`);
   res.send('﻿' + lines.join('\n') + '\n');
+});
+
+/** Cost report v2: filters, KPIs, insights, groupings, PO/SO roll-up and cost lines. */
+reportsRouter.get('/cost', async (req, res) => {
+  res.json(await report(CostFilters.parse(req.query)));
+});
+
+const stamp = () => new Date().toISOString().slice(0, 10);
+
+reportsRouter.get('/cost.xlsx', async (req, res) => {
+  const f = CostFilters.parse(req.query);
+  const wb = await workbook(f, await report(f), req.user!.name);
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="LMP_cost_report_${stamp()}.xlsx"`);
+  await wb.xlsx.write(res);
+  res.end();
+});
+
+reportsRouter.get('/rollup.csv', async (req, res) => {
+  const data = await report(CostFilters.parse(req.query));
+  const cats = ['Freight', 'Port & DO', 'Customs & duty', 'Certificates', 'Other'];
+  const header = ['Type', 'PO / SO', 'Vendor / customer', 'Project', 'Incoterm', 'Logistics Officer', 'Clearances / refs', 'Status', 'Order value (AED)', ...cats.map((c) => `${c} (AED)`), 'Total cost (AED)', 'Cost % of value', 'Posted (AED)', 'Not posted (AED)', 'First payment', 'Last payment'];
+  const rows = data.rollup.map((r: any) => [r.type, r.order_number, r.partner, r.project, r.incoterm, r.officer ?? '', r.refs.join(' / '), r.status, r.order_value ?? '',
+    ...cats.map((c) => r.cats[c].toFixed(2)), r.total.toFixed(2), r.cost_pct === null ? '' : (r.cost_pct * 100).toFixed(2) + '%', r.posted.toFixed(2), r.unposted.toFixed(2), r.first, r.last]);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="LMP_PO_SO_cost_rollup_${stamp()}.csv"`);
+  res.send('\ufeff' + [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\n') + '\n');
+});
+
+reportsRouter.get('/lines.csv', async (req, res) => {
+  const data = await report(CostFilters.parse(req.query));
+  const header = ['Paid on', 'Direction', 'PO / SO', 'Vendor / customer', 'Project', 'Incoterm', 'Consignment', 'Clearance / export ref', 'Cost category', 'Activity', 'Payment account', 'Reference', 'Amount (AED)', 'Posted'];
+  const rows = data.lines.map((l) => [l.date, l.direction, l.order_number, l.partner, l.project, l.incoterm, l.consignment ?? '', l.ref, l.category, l.activity, l.account, l.reference, l.amount.toFixed(2), l.posted ? 'Yes' : 'No']);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="LMP_cost_lines_${stamp()}.csv"`);
+  res.send('\ufeff' + [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\n') + '\n');
 });

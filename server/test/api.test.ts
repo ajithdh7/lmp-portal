@@ -479,3 +479,29 @@ describe('dashboard overview', () => {
     expect((await agents.logistics.get('/api/overview?period=bogus')).status).toBe(400);
   });
 });
+
+describe('cost report', () => {
+  it('rolls cost up to PO and SO, groups it by attribute and exports Excel and CSV', async () => {
+    expect((await agents.logistics.get('/api/reports/cost')).status).toBe(403);
+    const r = (await agents.finance.get('/api/reports/cost')).body;
+    expect(r.kpis.total).toBeCloseTo(r.lines.reduce((s: number, l: any) => s + l.amount, 0));
+    expect(r.kpis.total).toBeCloseTo(r.rollup.reduce((s: number, o: any) => s + o.total, 0));
+    for (const d of ['project', 'category', 'account', 'partner', 'incoterm', 'month']) {
+      expect(r.groups[d].reduce((s: number, g: any) => s + g.amount, 0)).toBeCloseTo(r.kpis.total);
+    }
+    const one = r.rollup[0];
+    expect(Object.values(one.cats).reduce((s: number, v: any) => s + v, 0)).toBeCloseTo(one.total);
+    const prj = (await agents.finance.get(`/api/reports/cost?project=${one.project}`)).body;
+    expect(prj.lines.every((l: any) => l.project === one.project)).toBe(true);
+    const posted = (await agents.finance.get('/api/reports/cost?basis=posted')).body;
+    expect(posted.lines.every((l: any) => l.posted)).toBe(true);
+    expect((await agents.finance.get('/api/reports/cost?from=nope')).status).toBe(400);
+    const x = await agents.finance.get('/api/reports/cost.xlsx').buffer(true).parse((res, cb) => { const b: Buffer[] = []; res.on('data', (c: Buffer) => b.push(c)); res.on('end', () => cb(null, Buffer.concat(b))); });
+    expect(x.status).toBe(200);
+    expect(x.body.subarray(0, 2).toString()).toBe('PK');
+    const csv = await agents.finance.get('/api/reports/rollup.csv');
+    expect(csv.text.split('\n')[0]).toContain('Total cost (AED)');
+    expect(csv.text).toContain(one.order_number);
+    expect((await agents.finance.get('/api/reports/lines.csv')).text.split('\n').length).toBe(r.lines.length + 2);
+  });
+});
