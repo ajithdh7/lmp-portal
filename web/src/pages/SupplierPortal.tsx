@@ -1,17 +1,17 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import logo from '../assets/logo.png';
-import { Alert, Field, fmtDate, Loading } from '../components/ui';
+import { Alert, Field, fmtDate, Loading, Progress } from '../components/ui';
 
 interface View {
   po_number: string; vendor: string; incoterms: string; consignment_seq: number | null; consignment_total: number;
   status: string; expired: boolean; expires_at: string; review_note: string;
   ship_date: string | null; bl_awb: string; etd: string | null; eta: string | null; vessel: string; mode: string; supplier_note: string; submitted_at: string | null;
-  files: { id: number; doc_type: string; original_name: string; size_bytes: number }[]; max_file_mb: number; max_files: number; doc_types: string[];
+  files: { id: number; doc_type: string; original_name: string; size_bytes: number }[]; max_total_mb: number; max_total_bytes: number; used_bytes: number; doc_types: string[];
 }
 
 const ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.xls,.xlsx,.csv';
-const size = (b: number) => (b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
+const size = (b: number) => (b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)} MB` : b === 0 ? '0 KB' : `${Math.max(1, Math.round(b / 1024))} KB`);
 
 /** FR-IMP-004: the supplier submits shipping details for one shipment through a private link. */
 export function SupplierPortal({ token }: { token: string }) {
@@ -30,7 +30,8 @@ export function SupplierPortal({ token }: { token: string }) {
     if (!file || !v) return;
     setFileErr(null);
     // Checked here for a quick answer; the server enforces the same limits.
-    if (file.size > v.max_file_mb * 1024 * 1024) return setFileErr(`${file.name} is ${size(file.size)}. Each file must be ${v.max_file_mb} MB or smaller.`);
+    const left = v.max_total_bytes - v.used_bytes;
+    if (file.size > left) return setFileErr(`${file.name} is ${size(file.size)}, but only ${size(left)} of the ${v.max_total_mb} MB total is left. Remove a file or attach a smaller one.`);
     if (!/\.(pdf|jpe?g|png|webp|docx?|xlsx?|csv)$/i.test(file.name)) return setFileErr('Attach a PDF, image (JPG/PNG), Word or Excel file.');
     const fd = new FormData();
     fd.append('doc_type', docType);
@@ -100,14 +101,18 @@ export function SupplierPortal({ token }: { token: string }) {
                   <Field label="ETA (arrival)"><input className="fi" type="date" value={f.eta} onChange={(e) => setF({ ...f, eta: e.target.value })} /></Field>
                 </div>
                 <div className="section-title" style={{ marginTop: 14 }}><i className="ti ti-paperclip" /> Attachments (optional)</div>
-                <p className="small muted" style={{ marginTop: -4 }}>BL/AWB copy, commercial invoice, packing list and so on. PDF, JPG/PNG, Word or Excel, up to {v.max_file_mb} MB each, {v.max_files} files at most.</p>
+                <p className="small muted" style={{ marginTop: -4 }}>BL/AWB copy, commercial invoice, packing list and so on. PDF, JPG/PNG, Word or Excel, up to {v.max_total_mb} MB for all files together.</p>
+                <div className="row small muted" style={{ marginBottom: 8 }}>
+                  <div style={{ flex: 1 }}><Progress value={Math.min(100, Math.round((v.used_bytes / v.max_total_bytes) * 100))} /></div>
+                  <span><strong>{size(v.used_bytes)}</strong> of {v.max_total_mb} MB used</span>
+                </div>
                 {v.files.map((f) => (
                   <div className="row sp-file" key={f.id}>
                     <i className="ti ti-file-text" /><div style={{ flex: 1 }}><strong>{f.original_name}</strong> <span className="small muted">· {f.doc_type} · {size(f.size_bytes)}</span></div>
                     <button className="btn btn-sm" onClick={() => remove(f.id)} title="Remove file"><i className="ti ti-x" />Remove</button>
                   </div>
                 ))}
-                {v.files.length < v.max_files && (
+                {v.used_bytes < v.max_total_bytes && (
                   <div className="row" style={{ marginTop: 6 }}>
                     <select className="fi" style={{ width: 220 }} value={docType} onChange={(e) => setDocType(e.target.value)}>{v.doc_types.map((d) => <option key={d}>{d}</option>)}</select>
                     <label className={`btn btn-sm ${uploading ? 'disabled' : ''}`} style={{ cursor: 'pointer' }}>

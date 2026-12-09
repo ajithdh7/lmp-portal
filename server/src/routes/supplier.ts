@@ -6,10 +6,12 @@ import { HttpError } from '../errors.js';
 import { notifyLogistics } from '../followup.js';
 import { isAllowedMime, saveFile } from '../storage.js';
 
-export const SUPPLIER_FILE_MB = 5;
-export const SUPPLIER_MAX_FILES = 10;
+/** All attachments on one shipment notification together may not exceed this. */
+export const SUPPLIER_TOTAL_MB = 5;
+const TOTAL_BYTES = SUPPLIER_TOTAL_MB * 1024 * 1024;
+const mb = (b: number) => `${(b / 1024 / 1024).toFixed(1)} MB`;
 export const SUPPLIER_DOC_TYPES = ['Bill of Lading / AWB', 'Commercial Invoice', 'Packing List', 'Certificate of Origin', 'Other'] as const;
-const supplierUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: SUPPLIER_FILE_MB * 1024 * 1024, files: 1 } });
+const supplierUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: TOTAL_BYTES, files: 1 } });
 
 /**
  * Public supplier portal (FR-IMP-004). No sign-in: the unguessable link token is the credential,
@@ -34,21 +36,25 @@ const filesOf = (noticeId: number) => query(
 
 const isOpen = (n: any) => ['Awaiting Supplier', 'Correction Requested'].includes(n.status) && new Date(n.expires_at) >= new Date();
 
-const view = async (n: any) => ({
-  files: await filesOf(n.id), max_file_mb: SUPPLIER_FILE_MB, max_files: SUPPLIER_MAX_FILES, doc_types: SUPPLIER_DOC_TYPES,
+const view = async (n: any) => {
+  const files = await filesOf(n.id);
+  const used = files.reduce((t: number, f: any) => t + f.size_bytes, 0);
+  return {
+  files, max_total_mb: SUPPLIER_TOTAL_MB, max_total_bytes: TOTAL_BYTES, used_bytes: used, doc_types: SUPPLIER_DOC_TYPES,
   po_number: n.po_number, vendor: n.vendor, incoterms: n.incoterms, consignment_seq: n.consignment_seq, consignment_total: n.consignment_total,
   status: n.status, expired: new Date(n.expires_at) < new Date(), expires_at: n.expires_at, review_note: n.status === 'Correction Requested' ? n.review_note : '',
   ship_date: n.ship_date, bl_awb: n.bl_awb, etd: n.etd, eta: n.eta, vessel: n.vessel, mode: n.mode, supplier_note: n.supplier_note, submitted_at: n.submitted_at,
-});
+  };
+};
 
 supplierRouter.get('/:token', async (req, res) => {
   res.json(await view(await load(req.params.token)));
 });
 
-/** Attach one file (PDF, image, Word or Excel, max 5 MB) while the link is open. */
+/** Attach one file (PDF, image, Word or Excel) while the link is open. All files together: max 5 MB. */
 supplierRouter.post('/:token/files', (req, res, next) => {
   supplierUpload.single('file')(req, res, (err: any) => {
-    if (err?.code === 'LIMIT_FILE_SIZE') return next(new HttpError(413, `Each file must be ${SUPPLIER_FILE_MB} MB or smaller`));
+    if (err?.code === 'LIMIT_FILE_SIZE') return next(new HttpError(413, `Attachments can total ${SUPPLIER_TOTAL_MB} MB at most, and this file alone is larger`));
     next(err);
   });
 }, async (req, res) => {
@@ -59,9 +65,14 @@ supplierRouter.post('/:token/files', (req, res, next) => {
   if (!req.file) throw new HttpError(400, 'Choose a file to attach');
   if (req.file.size === 0) throw new HttpError(400, 'The file is empty');
   if (!isAllowedMime(req.file.mimetype)) throw new HttpError(400, 'Attach a PDF, image (JPG/PNG), Word or Excel file');
-  const { count } = (await one('SELECT count(*)::int AS count FROM supplier_notice_files WHERE notice_id = $1', [n.id]))!;
-  if (count >= SUPPLIER_MAX_FILES) throw new HttpError(400, `You can attach up to ${SUPPLIER_MAX_FILES} files`);
   await tx(async (db) => {
+    // Lock the notice so two uploads at once cannot both slip under the total.
+    await db.query('SELECT id FROM supplier_notifications WHERE id = $1 FOR UPDATE', [n.id]);
+    const { used } = (await one(
+      'SELECT COALESCE(sum(f.size_bytes),0)::int AS used FROM supplier_notice_files s JOIN files f ON f.id = s.file_id WHERE s.notice_id = $1', [n.id], db))!;
+    if (used + req.file!.size > TOTAL_BYTES) {
+      throw new HttpError(413, `Attachments can total ${SUPPLIER_TOTAL_MB} MB at most. ${mb(Math.max(0, TOTAL_BYTES - used))} is left and this file is ${mb(req.file!.size)}.`);
+    }
     const file = await saveFile(req.file!, null, db);
     await db.query('INSERT INTO supplier_notice_files (notice_id, file_id, doc_type) VALUES ($1,$2,$3)', [n.id, file.id, docType]);
     await audit(db, null, 'supplier_attached_file', 'purchase_order', n.po_number, { notice: n.id, doc_type: docType, name: req.file!.originalname });
