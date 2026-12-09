@@ -34,6 +34,9 @@ Click **Code → Codespaces → Create codespace on main**. The container instal
 the demo data and starts the app; open the **LMP Portal** port (5173) from the Ports tab and sign in as
 `jyothish@fabtech.ae` / `Fabtech@2025`. Run `bash .devcontainer/start.sh` to restart the app after a rebuild.
 
+Each time the codespace opens, `start.sh` pulls the latest `main` first (only when you are on a clean `main`), so UAT always
+runs the newest version; database migrations then apply on start. Set `LMP_AUTO_PULL=0` to turn this off.
+
 ## Local development
 
 Needs Node 22+ and a PostgreSQL 16 database.
