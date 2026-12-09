@@ -147,6 +147,7 @@ td.num,th.num{text-align:right}
 /* shipment follow-up */
 .fu-rule{padding:0}
 .fu-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;padding:14px 16px;border-bottom:1px solid var(--border)}
+.fu-grid.ex{grid-template-columns:1.1fr 1fr 1fr 1.2fr 1fr 1fr}
 .fu-action{display:flex;gap:10px;align-items:center;padding:12px 16px;background:var(--surface1);border-radius:0 0 12px 12px;font-size:12px}
 .fu-action>i{font-size:20px;color:var(--accent)}
 .bell{position:relative;background:none;border:1px solid var(--border-strong);border-radius:var(--radius);padding:5px 9px;cursor:pointer;color:var(--text2);font-size:15px}
@@ -348,3 +349,5 @@ table.qt tr.low td{background:#f0fdf4}
 .rp-roll{font-size:12px}
 .rp-roll td.ell{max-width:150px}
 .rp-sub{width:auto!important;min-width:70%}
+
+.fu-cell{min-width:200px;max-width:260px}.fu-cell .bdg{white-space:normal;line-height:1.35}

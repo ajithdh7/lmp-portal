@@ -100,9 +100,9 @@ async function rfqFull(poId: number, rfqId: number) {
   return r;
 }
 
-const d = (v: string | null) => (v ? new Date(v + 'T00:00:00Z').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }) : 'to be advised');
+export const d = (v: string | null) => (v ? new Date(v + 'T00:00:00Z').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }) : 'to be advised');
 
-function rfqEmail(r: any, greeting: string, me: { name: string }) {
+export function rfqEmail(r: any, greeting: string, me: { name: string }) {
   const ship = r.consignment_seq ? ` (consignment ${r.consignment_seq} of ${r.cons_total})` : '';
   const subject = `Request for quotation: ${r.po_number}${ship} · ${r.mode} · ${r.origin} to ${r.destination}`;
   const text = [

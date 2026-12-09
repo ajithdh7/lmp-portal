@@ -3,17 +3,20 @@ import { api, fileUrl } from '../api';
 import type { Forwarder, FollowupTarget, PO, Rfq, RfqRecipient } from '../types';
 import { Alert, Badge, Field, fmtDate, Loading, Modal, useAction, useApi, useToast } from './ui';
 
-const tName = (t: { seq: number | null }) => (t.seq ? `Consignment ${t.seq}` : 'Whole PO');
+const tName = (t: { seq: number | null }, base = 'pos') => (t.seq ? `Consignment ${t.seq}` : base === 'sos' ? 'Whole SO' : 'Whole PO');
+/** The same RFQ screens serve POs (import, base 'pos') and SOs (export, base 'sos'). For an SO, pass po_number = so_number. */
+type Base = 'pos' | 'sos';
 const ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.xls,.xlsx,.csv';
 
 /** Step 1: choose the forwarders, cargo details and packing list. */
-export function RfqModal({ po, target, onClose, onSaved }: { po: PO; target: FollowupTarget; onClose: () => void; onSaved: (po: PO) => void }) {
+export function RfqModal({ po, target, onClose, onSaved, base = 'pos' }: { po: PO; target: Pick<FollowupTarget, 'consignment_id' | 'seq'>; onClose: () => void; onSaved: (po: PO) => void; base?: Base }) {
+  const exp = base === 'sos';
   const { data: ffs } = useApi<Forwarder[]>('/settings/forwarders');
   const active = (ffs ?? []).filter((f) => f.active);
   const cons = po.consignments?.find((c) => c.id === target.consignment_id);
   const existingPL = (po.documents ?? []).filter((d) => d.doc_type === 'Packing List');
   const [sel, setSel] = useState<number[]>([]);
-  const [f, setF] = useState({ mode: 'Sea', origin: '', destination: 'Jebel Ali, Dubai', cargo_ready_date: '', quote_due: '', cargo_details: cons?.weight ? `Weight ${cons.weight}` : '' });
+  const [f, setF] = useState({ mode: 'Sea', origin: exp ? 'Fabtech, Sharjah (via Jebel Ali)' : '', destination: exp ? ((po as any).destination ?? '') : 'Jebel Ali, Dubai', cargo_ready_date: '', quote_due: '', cargo_details: cons?.weight ? `Weight ${cons.weight}` : '' });
   const [plDoc, setPlDoc] = useState<number | ''>(existingPL[0]?.id ?? '');
   const [file, setFile] = useState<File | null>(null);
   const [fileErr, setFileErr] = useState<string | null>(null);
@@ -27,7 +30,7 @@ export function RfqModal({ po, target, onClose, onSaved }: { po: PO; target: Fol
     for (const [k, v] of Object.entries(f)) fd.append(k, v);
     if (file) fd.append('packing_list', file);
     else if (plDoc) fd.append('packing_list_doc_id', String(plDoc));
-    const r = await run(() => api.post<PO>(`/pos/${po.id}/rfqs`, fd), `✓ Quote request created for ${sel.length} forwarder${sel.length === 1 ? '' : 's'}`);
+    const r = await run(() => api.post<PO>(`/${base}/${po.id}/rfqs`, fd), `✓ Quote request created for ${sel.length} forwarder${sel.length === 1 ? '' : 's'}`);
     if (r) onSaved(r);
   };
   const pick = (input: HTMLInputElement) => {
@@ -39,7 +42,7 @@ export function RfqModal({ po, target, onClose, onSaved }: { po: PO; target: Fol
   };
 
   return (
-    <Modal wide title={`Request freight quotes — ${po.po_number} · ${tName(target)}`} onClose={onClose}>
+    <Modal wide title={`Request freight quotes — ${po.po_number} · ${tName(target, base)}`} onClose={onClose}>
       <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
         <label className="fl" style={{ margin: 0 }}>Freight forwarders ({sel.length} selected)</label>
         {active.length > 0 && <span className="small link" style={{ cursor: 'pointer' }} onClick={() => setSel(sel.length === active.length ? [] : active.map((x) => x.id))}>{sel.length === active.length ? 'Clear all' : 'Select all'}</span>}
@@ -89,12 +92,12 @@ export function RfqModal({ po, target, onClose, onSaved }: { po: PO; target: Fol
 interface Preview { recipients: { id: number; name: string; email: string }[]; cc: string; subject: string; body: string; attachment: string | null; attachment_file_id: number | null; can_send: boolean }
 
 /** Step 2: send to all selected forwarders at once. */
-export function RfqSendModal({ po, rfq, onClose, onSaved }: { po: PO; rfq: Rfq; onClose: () => void; onSaved: (po: PO) => void }) {
+export function RfqSendModal({ po, rfq, onClose, onSaved, base = 'pos' }: { po: PO; rfq: Rfq; onClose: () => void; onSaved: (po: PO) => void; base?: Base }) {
   const [p, setP] = useState<Preview | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const { busy, run } = useAction();
   const toast = useToast();
-  useEffect(() => { api.get<Preview>(`/pos/${po.id}/rfqs/${rfq.id}/message`).then(setP).catch((e) => setErr(e.message)); }, [po.id, rfq.id]);
+  useEffect(() => { api.get<Preview>(`/${base}/${po.id}/rfqs/${rfq.id}/message`).then(setP).catch((e) => setErr(e.message)); }, [base, po.id, rfq.id]);
   const withEmail = p?.recipients.filter((r) => r.email) ?? [];
   const noEmail = p?.recipients.filter((r) => !r.email) ?? [];
 
@@ -102,11 +105,11 @@ export function RfqSendModal({ po, rfq, onClose, onSaved }: { po: PO; rfq: Rfq; 
     if (!p) return;
     const q = new URLSearchParams({ bcc: withEmail.map((r) => r.email).join(','), subject: p.subject, body: p.body.replace(/^Dear .*,/, 'Dear Sir / Madam,') }).toString().replace(/\+/g, '%20');
     window.location.href = `mailto:${encodeURIComponent(p.cc)}?${q}`;
-    const r = await run(() => api.post<{ po: PO }>(`/pos/${po.id}/rfqs/${rfq.id}/send`, { method: 'outlook' }), 'Opened in your mail app with all forwarders in Bcc. Attach the packing list there before sending.');
+    const r = await run(() => api.post<{ po: PO }>(`/${base}/${po.id}/rfqs/${rfq.id}/send`, { method: 'outlook' }), 'Opened in your mail app with all forwarders in Bcc. Attach the packing list there before sending.');
     if (r) { onSaved(r.po); onClose(); }
   };
   const send = async () => {
-    const r = await run(() => api.post<{ po: PO; summary: { sent: string[]; failed: string[]; no_email: string[] } }>(`/pos/${po.id}/rfqs/${rfq.id}/send`, { method: 'lmp_email' }));
+    const r = await run(() => api.post<{ po: PO; summary: { sent: string[]; failed: string[]; no_email: string[] } }>(`/${base}/${po.id}/rfqs/${rfq.id}/send`, { method: 'lmp_email' }));
     if (!r) return;
     onSaved(r.po);
     const s = r.summary;
@@ -148,7 +151,7 @@ export function RfqSendModal({ po, rfq, onClose, onSaved }: { po: PO; rfq: Rfq; 
 }
 
 /** Step 3: record each forwarder's quote, compare, and award. */
-export function QuotesModal({ po, rfq, onClose, onSaved, onAwarded }: { po: PO; rfq: Rfq; onClose: () => void; onSaved: (po: PO) => void; onAwarded: (po: PO) => void }) {
+export function QuotesModal({ po, rfq, onClose, onSaved, onAwarded, base = 'pos' }: { po: PO; rfq: Rfq; onClose: () => void; onSaved: (po: PO) => void; onAwarded: (po: PO) => void; base?: Base }) {
   const [edit, setEdit] = useState<Record<number, Partial<RfqRecipient>>>({});
   const { busy, run } = useAction();
   const val = (x: RfqRecipient) => ({ ...x, ...edit[x.id] });
@@ -160,7 +163,7 @@ export function QuotesModal({ po, rfq, onClose, onSaved, onAwarded }: { po: PO; 
   const set = (id: number, k: keyof RfqRecipient, v: unknown) => setEdit({ ...edit, [id]: { ...edit[id], [k]: v } });
   const save = async (x: RfqRecipient) => {
     const v = val(x);
-    const r = await run(() => api.put<PO>(`/pos/${po.id}/rfqs/${rfq.id}/quotes/${x.id}`, {
+    const r = await run(() => api.put<PO>(`/${base}/${po.id}/rfqs/${rfq.id}/quotes/${x.id}`, {
       quote_amount: v.quote_amount === null || v.quote_amount === undefined ? 0 : Number(v.quote_amount), quote_currency: v.quote_currency || 'AED',
       transit_days: v.transit_days === null || v.transit_days === undefined || (v.transit_days as unknown) === '' ? null : Number(v.transit_days),
       valid_until: v.valid_until || null, quote_notes: v.quote_notes ?? '',
@@ -168,7 +171,7 @@ export function QuotesModal({ po, rfq, onClose, onSaved, onAwarded }: { po: PO; 
     if (r) { const { [x.id]: _, ...rest } = edit; setEdit(rest); onSaved(r); }
   };
   const award = async (x: RfqRecipient) => {
-    const r = await run(() => api.post<PO>(`/pos/${po.id}/rfqs/${rfq.id}/award`, { recipient_id: x.id }), `✓ Awarded to ${x.name}. Booking request created`);
+    const r = await run(() => api.post<PO>(`/${base}/${po.id}/rfqs/${rfq.id}/award`, { recipient_id: x.id }), `✓ Awarded to ${x.name}. Booking request created`);
     if (r) onAwarded(r);
   };
   const quoted = rfq.recipients.filter((x) => x.quote_amount !== null).length;

@@ -1,3 +1,4 @@
+import { EXPORT_RULES, PRESHIP_DAYS } from '../exportFollowup.js';
 import bcrypt from 'bcryptjs';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -21,6 +22,9 @@ settingsRouter.get('/activity-templates', async (_req, res) => {
 });
 settingsRouter.get('/incoterms', (_req, res) => {
   res.json(INCOTERM_RULES);
+});
+settingsRouter.get('/export-incoterms', (_req, res) => {
+  res.json({ rules: EXPORT_RULES, preship_days: PRESHIP_DAYS });
 });
 settingsRouter.get('/forwarders', async (_req, res) => {
   res.json(await query('SELECT * FROM freight_forwarders ORDER BY active DESC, name'));

@@ -13,7 +13,8 @@ interface Overview {
   import: { show: boolean; pipeline: { stage: string; count: number }[]; incoterms: { code: string; count: number }[]; arrivals: { id: number; po_number: string; vendor: string; seq: number | null; eta: string; vessel: string; bl_awb: string }[];
     followup: Record<'freight_to_arrange' | 'quotes_out' | 'quotes_in' | 'awaiting_forwarder' | 'supplier_link' | 'awaiting_supplier' | 'supplier_review' | 'prefiling', number> };
   clearance: { show: boolean; in_progress: { id: number; ref: string; po_number: string; vendor: string; seq: number | null; total: number; done: number; cost: number; next_activity: string | null; created_at: string }[]; activity_mix: Mix[]; avg_days: number | null; avg_days_prev: number | null; cleared_period: number; ready: number };
-  export: { show: boolean; status: { status: string; count: number }[]; due: { id: number; so_number: string; customer: string; destination: string; ship_date: string; days_left: number; done: number; total: number }[]; activity_mix: Mix[]; value_open: number };
+  export: { show: boolean; status: { status: string; count: number }[]; due: { id: number; so_number: string; customer: string; destination: string; ship_date: string; days_left: number; done: number; total: number }[]; activity_mix: Mix[]; value_open: number;
+    followup?: Record<'freight_to_book' | 'quotes_out' | 'quotes_in' | 'awaiting_forwarder' | 'insurance' | 'customer_link' | 'awaiting_customer' | 'customer_review' | 'booked' | 'preship', number> };
   costs: { period: number; prev: number; import: number; export: number; lines: number; byProject: Bar[]; byAccount: Bar[]; byActivity: Bar[]; trend: { label: string; import: number; export: number }[] };
   pending: Pending[];
   notifications: { unread: number; items: { id: number; title: string; body: string; link: string | null; created_at: string; read_at: string | null }[] };
@@ -110,7 +111,7 @@ function Ring({ value, label, sub }: { value: number; label: string; sub: string
 }
 
 const PCLS: Record<string, string> = { High: 'p-bad', Medium: 'p-warn', Low: 'p-n' };
-const TYPES = ['All', 'Freight', 'Supplier', 'Customs', 'Clearance', 'Export'];
+const TYPES = ['All', 'Freight', 'Supplier', 'Customs', 'Clearance', 'Export', 'Customer'];
 type SortKey = 'priority' | 'ref' | 'type' | 'party' | 'stage' | 'age' | 'due';
 
 function PendingTable({ rows }: { rows: Pending[] }) {
@@ -326,10 +327,20 @@ export function Dashboard() {
             <div className="dx-stack">{ex.status.map((s, i) => s.count ? <span key={s.status} style={{ width: `${(s.count / soTotal) * 100}%`, background: ['var(--neutral)', 'var(--eff)', 'var(--good)'][i] }} title={`${s.status}: ${s.count}`} /> : null)}</div>
             <div className="dx-tiles">{ex.status.map((s, i) => <Tile key={s.status} v={s.count} l={s.status.toLowerCase()} c={['', 'var(--eff)', 'var(--good)'][i] || undefined} />)}</div>
           </Card>
-          <Card span={4} title="Export activities open" extra={<span className="dx-muted">done · n/a · open</span>}>
+          {ex.followup && <Card span={3} title="Export Incoterm follow-up">
+            <div className="dx-tiles">
+              <Tile v={ex.followup.freight_to_book} l="freight to book" c={ex.followup.freight_to_book ? 'var(--bad)' : undefined} />
+              <Tile v={ex.followup.quotes_in + ex.followup.quotes_out} l={`quotes · ${ex.followup.quotes_in} to award`} c={ex.followup.quotes_in ? 'var(--warn)' : undefined} />
+              <Tile v={ex.followup.insurance} l="insurance needed" c={ex.followup.insurance ? 'var(--warn)' : undefined} />
+              <Tile v={ex.followup.customer_link + ex.followup.awaiting_customer} l="awaiting customer" c={ex.followup.customer_link ? 'var(--warn)' : undefined} />
+              <Tile v={ex.followup.customer_review} l="buyer bookings to review" c={ex.followup.customer_review ? 'var(--warn)' : undefined} />
+              <Tile v={ex.followup.preship} l="export docs due ≤3d" c={ex.followup.preship ? 'var(--bad)' : undefined} />
+            </div>
+          </Card>}
+          <Card span={ex.followup ? 3 : 4} title="Export activities open" extra={<span className="dx-muted">done · n/a · open</span>}>
             <MixBars rows={ex.activity_mix} />
           </Card>
-          <Card span={5} title="Ship dates coming up">
+          <Card span={ex.followup ? 3 : 5} title="Ship dates coming up">
             <ul className="dx-list">
               {ex.due.map((s) => (
                 <li key={s.id} className="cl" onClick={() => nav(`/sos/${s.id}`)}>

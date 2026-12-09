@@ -25,21 +25,22 @@ export function SOList() {
       <div className="card flush">
         {!data ? <Loading error={error} /> : (
           <table>
-            <thead><tr><th>SO number</th><th>Customer</th><th>Destination</th><th>Incoterms</th><th className="num">Value</th><th>Ship date</th><th>Project</th><th>Dispatch</th><th>Days left</th><th>Doc status</th></tr></thead>
+            <thead><tr><th>SO number</th><th>Customer</th><th>Destination</th><th>Incoterms</th><th className="num">Value</th><th>Ship date</th><th>Project</th><th>Export follow-up</th><th>Dispatch</th><th>Days left</th><th>Doc status</th></tr></thead>
             <tbody>
               {data.map((s) => (
                 <tr key={s.id} className="cl" onClick={() => nav(`/sos/${s.id}`)}>
-                  <td className="link">{s.so_number}</td>
+                  <td className="link" style={{ whiteSpace: 'nowrap' }}>{s.so_number}</td>
                   <td style={{ fontWeight: 500 }}>{s.customer}</td><td>{s.destination || '—'}</td>
                   <td>{s.incoterms && <Badge c="bn">{s.incoterms}</Badge>}</td>
-                  <td className="num" style={{ fontWeight: 600 }}>{aed(s.value)}</td>
-                  <td>{fmtDate(s.ship_date)}</td><td>{s.project_code}</td>
+                  <td className="num" style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{aed(s.value)}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(s.ship_date)}</td><td style={{ whiteSpace: 'nowrap' }}>{s.project_code}</td>
+                  <td className="fu-cell">{s.followup && <Badge c={s.followup.tone}>{s.followup.label}</Badge>}{s.followup?.preship && <> <Badge c="bw" icon="ti-alarm">Docs due</Badge></>}</td>
                   <td>{s.is_partial ? <Badge c="bp" icon="ti-git-branch">{s.shipped_count}/{s.consignment_count} shipped</Badge> : <Badge c="bn">Full dispatch</Badge>}</td>
                   <td>{s.doc_status === 'Completed' ? '—' : <DaysLeft d={s.days_left} />}</td>
                   <td><StatusBadge s={s.doc_status} /></td>
                 </tr>
               ))}
-              {data.length === 0 && <tr><td colSpan={10} className="empty">No sales orders match.</td></tr>}
+              {data.length === 0 && <tr><td colSpan={11} className="empty">No sales orders match.</td></tr>}
             </tbody>
           </table>
         )}

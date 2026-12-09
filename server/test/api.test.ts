@@ -475,7 +475,7 @@ describe('dashboard overview', () => {
     expect(prj.pending).toHaveLength(0);
     const exp = (await agents.logistics.get('/api/overview?trade=export')).body;
     expect(exp.import.show).toBe(false);
-    expect(exp.pending.every((p: any) => p.type === 'Export')).toBe(true);
+    expect(exp.pending.every((p: any) => ['Export', 'Customer'].includes(p.type))).toBe(true);
     expect((await agents.logistics.get('/api/overview?period=bogus')).status).toBe(400);
   });
 });
@@ -503,5 +503,110 @@ describe('cost report', () => {
     expect(csv.text.split('\n')[0]).toContain('Total cost (AED)');
     expect(csv.text).toContain(one.order_number);
     expect((await agents.finance.get('/api/reports/lines.csv')).text.split('\n').length).toBe(r.lines.length + 2);
+  });
+});
+
+describe('export Incoterm routing (Fabtech as seller)', () => {
+  it('routes each SO by Incoterm: forwarder booking with insurance, customer booking link, collection, quotes, alerts', async () => {
+    const CSV = [
+      'DocNum,CardName,DocDate,DocDueDate,DocTotal,Incoterms,Project,TaxCode,Destination',
+      'SO-X-1,Gulf Trading,2025-07-01,2099-08-10,45000,FOB,PRJ-04,EXPZERO,Kuwait',
+      'SO-X-2,Najd Steel,2025-07-01,2099-08-10,90000,CIF,PRJ-04,EXPZERO,Dammam',
+      'SO-X-3,Oman Rigs,2025-07-01,2099-08-10,12000,EXW,PRJ-04,EXPZERO,Muscat',
+      'SO-X-4,Qatar Pipe,2025-07-01,2099-08-10,15000,,PRJ-04,EXPZERO,Doha',
+      'SO-X-5,Bahrain Gas,2025-07-01,2099-08-10,30000,DDP,PRJ-04,EXPZERO,Sitra',
+    ].join('\n');
+    expect((await agents.logistics.post('/api/uploads').field('type', 'SO').attach('file', Buffer.from(CSV), 'so.csv')).status).toBe(201);
+    const list = (await agents.logistics.get('/api/sos?q=SO-X-')).body;
+    const id = (n: string) => list.find((s: any) => s.so_number === n).id;
+    const st = (n: string) => list.find((s: any) => s.so_number === n).followup.state;
+    expect([st('SO-X-1'), st('SO-X-2'), st('SO-X-3'), st('SO-X-4'), st('SO-X-5')])
+      .toEqual(['awaiting_customer_link', 'freight_to_arrange', 'awaiting_customer_link', 'unknown_incoterm', 'freight_to_arrange']);
+    const exw = (await agents.logistics.get(`/api/sos/${id('SO-X-3')}`)).body;
+    expect(exw.followup.label).toBe('Agree collection with the customer');
+    expect(exw.followup.rule).toMatchObject({ freight: 'Buyer (Customer)', workflow: 'customer' });
+    const ddp = (await agents.logistics.get(`/api/sos/${id('SO-X-5')}`)).body;
+    expect(ddp.followup.rule).toMatchObject({ seller_import_clearance: true });
+    expect((await agents.finance.post(`/api/sos/${id('SO-X-2')}/bookings`).send({})).status).toBe(403);
+
+    // CIF: Fabtech books main freight and must insure the cargo.
+    const cif = id('SO-X-2');
+    const ff = (await agents.admin.post('/api/settings/forwarders').send({ name: 'Export FF', email: 'exp@ff.example' })).body.id;
+    expect((await agents.logistics.post(`/api/sos/${cif}/customer-links`).send({})).status).toBe(400);
+    let r = await agents.logistics.post(`/api/sos/${cif}/bookings`).send({ forwarder_id: ff, mode: 'Sea', origin: 'Jebel Ali', destination: 'Dammam' });
+    expect(r.status).toBe(201);
+    expect(r.body.followup.state).toBe('booking_requested');
+    const bid = r.body.bookings[0].id;
+    const msg = (await agents.logistics.get(`/api/sos/${cif}/bookings/${bid}/message`)).body;
+    expect(msg.subject).toContain('Export booking request: SO-X-2');
+    expect(msg.body).toContain('Cargo insurance');
+    r = await agents.logistics.post(`/api/sos/${cif}/bookings/${bid}/message`).send({ method: 'outlook' });
+    expect(r.body.messages[0]).toMatchObject({ kind: 'booking_request', status: 'prepared', so_id: cif });
+    const conf = { booking_ref: 'BK-88', vessel: 'MSC Aurora', cutoff_date: '2099-08-05', etd: '2099-08-08', eta: '2099-08-12' };
+    expect((await agents.logistics.post(`/api/sos/${cif}/bookings/${bid}/confirm`).send(conf)).status).toBe(400); // insurance missing
+    r = await agents.logistics.post(`/api/sos/${cif}/bookings/${bid}/confirm`).send({ ...conf, insurance_ref: 'POL-1' });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ booking_ref: 'BK-88', vessel: 'MSC Aurora', forwarder_name: 'Export FF', insurance_ref: 'POL-1' });
+    expect(r.body.cutoff_date.slice(0, 10)).toBe('2099-08-05');
+    expect(r.body.followup.state).toBe('booked');
+
+    // DDP: request quotes from a forwarder, record, award -> booking request.
+    const ddpId = id('SO-X-5');
+    r = await agents.logistics.post(`/api/sos/${ddpId}/rfqs`).field('forwarder_ids', String(ff)).field('mode', 'Road').field('origin', 'Sharjah').field('destination', 'Sitra');
+    expect(r.status).toBe(201);
+    const rfq = r.body.rfqs[0];
+    expect((await agents.logistics.get(`/api/sos/${ddpId}/rfqs/${rfq.id}/message`)).body.subject).toContain('Request for quotation: SO-X-5');
+    await agents.logistics.put(`/api/sos/${ddpId}/rfqs/${rfq.id}/quotes/${rfq.recipients[0].id}`).send({ quote_amount: 3100, transit_days: 3 });
+    r = await agents.logistics.post(`/api/sos/${ddpId}/rfqs/${rfq.id}/award`).send({ recipient_id: rfq.recipients[0].id });
+    expect(r.body.followup.state).toBe('booking_requested');
+    expect(r.body.bookings[0].cargo_details).toContain('AED 3,100');
+
+    // FOB: the buyer's forwarder books; the customer sends the booking through a link.
+    const fob = id('SO-X-1');
+    expect((await agents.logistics.post(`/api/sos/${fob}/bookings`).send({ forwarder_id: ff, origin: 'a', destination: 'b' })).status).toBe(400);
+    r = await agents.logistics.post(`/api/sos/${fob}/customer-links`).send({ customer_email: 'buyer@gulf.example' });
+    expect(r.status).toBe(201);
+    expect((await agents.logistics.post(`/api/sos/${fob}/customer-links`).send({})).status).toBe(409);
+    const link = r.body.customer_links[0];
+    const cm = (await agents.logistics.get(`/api/sos/${fob}/customer-links/${link.id}/message`)).body;
+    expect(cm.to).toBe('buyer@gulf.example');
+    expect(cm.body).toContain(`/customer/${link.token}`);
+    const pub = request(app);
+    expect((await pub.get(`/api/customer/${link.token}`)).body).toMatchObject({ so_number: 'SO-X-1', collection: false, status: 'Awaiting Customer' });
+    const sub = { forwarder_name: 'Kuwait FF', forwarder_contact: 'ops@kff.example', mode: 'Sea', vessel: 'Maersk Kuwait', cutoff_date: '2099-08-04', etd: '2099-08-06', eta: '2099-08-09' };
+    expect((await pub.post(`/api/customer/${link.token}`).send(sub)).status).toBe(400); // booking ref missing
+    expect((await pub.post(`/api/customer/${link.token}/files`).field('doc_type', 'Booking Confirmation')
+      .attach('file', Buffer.from('%PDF bk'), { filename: 'BK.pdf', contentType: 'application/pdf' })).status).toBe(201);
+    expect((await pub.post(`/api/customer/${link.token}`).send({ ...sub, booking_ref: 'KW-1' })).status).toBe(200);
+    let so = (await agents.logistics.get(`/api/sos/${fob}`)).body;
+    expect(so.followup.state).toBe('customer_submitted');
+    const notes = (await agents.logistics.get('/api/notifications')).body;
+    expect(JSON.stringify(notes)).toContain('Customer booking details: SO-X-1');
+    expect((await agents.logistics.post(`/api/sos/${fob}/customer-links/${link.id}/review`).send({ action: 'correction' })).status).toBe(400);
+    await agents.logistics.post(`/api/sos/${fob}/customer-links/${link.id}/review`).send({ action: 'correction', note: 'Cut-off is 3 Aug' });
+    expect((await pub.get(`/api/customer/${link.token}`)).body.review_note).toBe('Cut-off is 3 Aug');
+    await pub.post(`/api/customer/${link.token}`).send({ ...sub, booking_ref: 'KW-1', cutoff_date: '2099-08-03' });
+    so = (await agents.logistics.post(`/api/sos/${fob}/customer-links/${link.id}/review`).send({ action: 'confirm' })).body;
+    expect(so).toMatchObject({ booking_ref: 'KW-1', forwarder_name: 'Kuwait FF', vessel: 'Maersk Kuwait' });
+    expect(so.cutoff_date.slice(0, 10)).toBe('2099-08-03');
+    expect(so.followup.state).toBe('customer_confirmed');
+    expect(so.documents.some((d: any) => d.original_name === 'BK.pdf')).toBe(true);
+    expect((await pub.post(`/api/customer/${link.token}`).send({ ...sub, booking_ref: 'X' })).status).toBe(409);
+
+    // EXW: collection details only; then revoke closes the link.
+    const exwId = id('SO-X-3');
+    const l3 = (await agents.logistics.post(`/api/sos/${exwId}/customer-links`).send({})).body.customer_links[0];
+    expect((await pub.get(`/api/customer/${l3.token}`)).body.collection).toBe(true);
+    expect((await pub.post(`/api/customer/${l3.token}`).send({ forwarder_name: 'Muscat Movers', forwarder_contact: '+968 1234', mode: 'Road', collection_date: '2099-08-01' })).status).toBe(200);
+    await agents.logistics.post(`/api/sos/${exwId}/customer-links/${l3.id}/revoke`);
+    expect((await pub.get(`/api/customer/${l3.token}`)).status).toBe(404);
+
+    // Shipment and dashboard.
+    so = (await agents.logistics.patch(`/api/sos/${cif}/shipment`).send({ bl_awb: 'MSCU123', shipped: true })).body;
+    expect(so.followup.state).toBe('shipped');
+    const ov = (await agents.logistics.get('/api/overview?trade=export&period=all')).body;
+    expect(ov.export.followup.freight_to_book).toBeGreaterThanOrEqual(1);
+    expect(ov.pending.some((p: any) => p.ref === 'SO-X-4' && p.stage === 'Set Incoterm')).toBe(true);
+    expect((await agents.logistics.get('/api/settings/export-incoterms')).body.rules).toHaveLength(7);
   });
 });

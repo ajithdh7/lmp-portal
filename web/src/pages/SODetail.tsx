@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { Documents } from '../components/Documents';
+import { ExportFollowup } from '../components/ExportFollowup';
 import { aed, Badge, DaysLeft, Field, fmtDate, Loading, Modal, StatusBadge, useAction, useApi, usePage } from '../components/ui';
 import type { SO, SOConsignment } from '../types';
 
@@ -15,6 +16,7 @@ export function SODetail() {
   const { data: so, setData, error } = useApi<SO>(`/sos/${id}`);
   const { busy, run } = useAction();
   const [modal, setModal] = useState<Partial<SOConsignment> | null>(null);
+  const [ship, setShip] = useState<{ bl_awb: string; etd: string; eta: string } | null>(null);
   const hasActs = (so?.activities?.length ?? 0) > 0;
 
   const start = async () => {
@@ -57,7 +59,9 @@ export function SODetail() {
         <div className="df"><div className="dl">Doc status</div><div className="dv"><StatusBadge s={so.doc_status} /></div></div>
       </div>
 
-      <div className="section-title first"><i className="ti ti-git-branch" /> {so.is_partial ? `Partial dispatch — ${cons.filter((c) => c.shipped).length}/${cons.length} consignments shipped` : 'Dispatch'}</div>
+      {so.followup && <ExportFollowup so={so} onChange={setData} />}
+
+      <div className="section-title"><i className="ti ti-git-branch" /> {so.is_partial ? `Partial dispatch — ${cons.filter((c) => c.shipped).length}/${cons.length} consignments shipped` : 'Dispatch'}</div>
       {cons.map((c) => (
         <div className="seg" key={c.id}>
           <div className={`sn ${c.shipped ? 'done' : ''}`}>{c.seq}</div>
@@ -69,6 +73,9 @@ export function SODetail() {
             <div className="seg-meta">
               <span><strong>BOE:</strong> {c.boe || '—'}</span><span><strong>Carrier:</strong> {c.carrier || '—'}</span>
               <span><strong>Dispatch:</strong> {fmtDate(c.dispatch_date)}</span><span><strong>Weight:</strong> {c.weight || '—'}</span>
+              {c.booking_ref && <span><strong>Booking:</strong> {c.forwarder_name} · {c.booking_ref} · {c.vessel}</span>}
+              {c.cutoff_date && <span><strong>Cut-off:</strong> {fmtDate(c.cutoff_date)}</span>}
+              {c.etd && <span><strong>ETD → ETA:</strong> {fmtDate(c.etd)} → {fmtDate(c.eta)}</span>}
             </div>
           </div>
           {editable && (
@@ -81,12 +88,52 @@ export function SODetail() {
           )}
         </div>
       ))}
-      {cons.length === 0 && <p className="muted small" style={{ marginBottom: 8 }}>Full dispatch. Add consignments to split this order into partial shipments.</p>}
+      {cons.length === 0 && (
+        <div className="seg">
+          <div className={`sn ${so.shipped ? 'done' : ''}`}><i className="ti ti-package" /></div>
+          <div style={{ flex: 1 }}>
+            <div className="row" style={{ marginBottom: 5 }}>
+              <span style={{ fontWeight: 600, fontSize: 12 }}>Full dispatch</span>
+              {so.shipped ? <Badge c="bs" icon="ti-circle-check">Shipped</Badge> : <Badge c="bw" icon="ti-clock">Pending dispatch</Badge>}
+            </div>
+            <div className="seg-meta">
+              <span><strong>Forwarder:</strong> {so.forwarder_name || '—'}</span><span><strong>Booking:</strong> {so.booking_ref || '—'}</span>
+              <span><strong>Vessel:</strong> {so.vessel || '—'}</span><span><strong>BL/AWB:</strong> {so.bl_awb || '—'}</span>
+              <span><strong>Cut-off:</strong> {fmtDate(so.cutoff_date)}</span><span><strong>ETD → ETA:</strong> {fmtDate(so.etd)} → {fmtDate(so.eta)}</span>
+            </div>
+          </div>
+          {editable && (
+            <div className="row">
+              <button className="btn btn-sm" onClick={() => setShip({ bl_awb: so.bl_awb, etd: so.etd ?? '', eta: so.eta ?? '' })}><i className="ti ti-pencil" /></button>
+              {!so.shipped && <button className="btn btn-s btn-sm" disabled={busy}
+                onClick={async () => { const r = await run(() => api.patch<SO>(`/sos/${id}/shipment`, { shipped: true }), `✓ ${so.so_number} marked as shipped`); if (r) setData(r); }}>
+                <i className="ti ti-check" />Mark shipped</button>}
+            </div>
+          )}
+        </div>
+      )}
+      {cons.length === 0 && <p className="muted small" style={{ marginBottom: 8 }}>Add consignments to split this order into partial shipments.</p>}
       {editable && <button className="btn btn-sm" onClick={() => setModal({})}><i className="ti ti-plus" />Add consignment</button>}
 
       <div className="section-title">Export documents</div>
       <Documents<SO> owner={`/sos/${id}`} required={EXPORT_DOCS} docs={so.documents ?? []} canUpload={can('documents:upload')} onChange={setData} />
 
+      {ship && (
+        <Modal title={`Shipment details — ${so.so_number}`} onClose={() => setShip(null)}>
+          <div className="fg2">
+            <Field label="BL / AWB number"><input className="fi" value={ship.bl_awb} onChange={(e) => setShip({ ...ship, bl_awb: e.target.value })} /></Field>
+            <Field label="ETD"><input className="fi" type="date" value={ship.etd} onChange={(e) => setShip({ ...ship, etd: e.target.value })} /></Field>
+            <Field label="ETA"><input className="fi" type="date" value={ship.eta} onChange={(e) => setShip({ ...ship, eta: e.target.value })} /></Field>
+          </div>
+          <div className="actions">
+            <button className="btn btn-sm" onClick={() => setShip(null)}>Cancel</button>
+            <button className="btn btn-p btn-sm" disabled={busy} onClick={async () => {
+              const r = await run(() => api.patch<SO>(`/sos/${id}/shipment`, { bl_awb: ship.bl_awb, etd: ship.etd || null, eta: ship.eta || null }), '✓ Shipment updated');
+              if (r) { setData(r); setShip(null); }
+            }}>Save</button>
+          </div>
+        </Modal>
+      )}
       {modal && (
         <Modal title={modal.id ? `Edit consignment ${modal.seq}` : 'Add consignment'} onClose={() => setModal(null)}>
           <div className="fg2">

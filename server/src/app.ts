@@ -22,6 +22,8 @@ import { reportsRouter } from './routes/reports.js';
 import { settingsRouter } from './routes/settings.js';
 import { sosRouter } from './routes/sos.js';
 import { supplierRouter } from './routes/supplier.js';
+import { customerRouter } from './routes/customer.js';
+import { exportFollowupRouter } from './routes/exportFollowup.js';
 import { uploadsRouter } from './routes/uploads.js';
 
 export function createApp({ logRequests = true, webDir }: { logRequests?: boolean; webDir?: string } = {}) {
@@ -39,6 +41,7 @@ export function createApp({ logRequests = true, webDir }: { logRequests?: boolea
 
   app.use('/api/auth', authRouter);
   app.use('/api/supplier', supplierRouter); // public: supplier shipment notification links
+  app.use('/api/customer', customerRouter); // public: customer booking / collection links (export)
   app.use('/api', requireAuth);
   app.use('/api/dashboard', dashboardRouter);
   app.use('/api/overview', overviewRouter);
@@ -50,6 +53,7 @@ export function createApp({ logRequests = true, webDir }: { logRequests?: boolea
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/clearances', clearancesRouter);
   app.use('/api/sos', sosRouter);
+  app.use('/api/sos', exportFollowupRouter);
   app.use('/api/activities', activitiesRouter);
   app.use('/api/reports', requirePermission('reports:view'), reportsRouter);
   app.use('/api/settings', settingsRouter);

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { Alert, Badge, Field, Loading, Modal, useAction, useApi, usePage } from '../components/ui';
-import type { Forwarder, IncotermRule, PaymentAccount, TaxCode } from '../types';
+import type { ExportRule, Forwarder, IncotermRule, PaymentAccount, TaxCode } from '../types';
 
 interface User { id: number; name: string; email: string; role: string; active: boolean }
 interface Template { id: number; kind: 'IMPORT' | 'EXPORT'; seq: number; name: string; payment_account_id: number | null; account_name: string | null }
@@ -233,8 +233,11 @@ function MyAccount() {
 
 function Incoterms() {
   const { data, error } = useApi<IncotermRule[]>('/settings/incoterms');
+  const ex = useApi<{ rules: ExportRule[]; preship_days: number }>('/settings/export-incoterms');
   if (!data) return <Loading error={error} />;
   return (
+    <>
+    <div className="section-title first"><i className="ti ti-download" /> Import (PO): Fabtech as buyer</div>
     <div className="card flush">
       <table>
         <thead><tr><th>Incoterm</th><th>Freight</th><th>Insurance</th><th>LMP action required</th><th>Triggered by</th><th>Workflow</th></tr></thead>
@@ -249,6 +252,26 @@ function Incoterms() {
       </table>
       <div className="small muted" style={{ padding: '10px 16px' }}>The Incoterm on each PO comes from the SAP B1 upload. LMP reads it and shows the Logistics Officer the matching follow-up on the PO.</div>
     </div>
+    <div className="section-title"><i className="ti ti-upload" /> Export (SO): Fabtech as seller</div>
+    <div className="card flush">
+      {!ex.data ? <Loading error={ex.error} /> : (
+        <table>
+          <thead><tr><th>Incoterm</th><th>Main freight</th><th>Export clearance</th><th>Insurance</th><th>Import clearance</th><th>LMP action required</th><th>Workflow</th></tr></thead>
+          <tbody>
+            {ex.data.rules.map((r) => (
+              <tr key={r.label}>
+                <td style={{ fontWeight: 600 }}>{r.label}</td><td>{r.freight}</td><td>{r.export_clearance}</td><td>{r.insurance}</td><td>{r.import_clearance}</td><td>{r.action}</td>
+                <td>{r.workflow === 'booking'
+                  ? <Badge c="bd" icon="ti-ship">{r.insurance_required ? 'Booking + insurance' : r.seller_import_clearance ? 'Booking + dest. clearance' : 'Forwarder booking'}</Badge>
+                  : <Badge c="ba" icon="ti-mail-forward">{r.codes.includes('EXW') ? 'Customer collection link' : 'Customer booking link'}</Badge>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div className="small muted" style={{ padding: '10px 16px' }}>The Incoterm on each SO comes from the SAP B1 upload. LMP alerts the Logistics Officer {ex.data?.preship_days ?? 3} days before the cargo cut-off (or ETD / ship date) to file the export declaration and prepare the documents.</div>
+    </div>
+    </>
   );
 }
 

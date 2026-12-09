@@ -6,6 +6,7 @@ import { HttpError, notFound } from '../errors.js';
 import { isAllowedMime, saveFile } from '../storage.js';
 import { upload } from '../upload.js';
 import { ACTIVITY_SELECT, createActivities, postCosts } from '../workflow.js';
+import { exportFollowupsFor } from '../exportFollowup.js';
 
 export const sosRouter = Router();
 
@@ -29,10 +30,16 @@ sosRouter.get('/', async (req, res) => {
     params.push(`%${q}%`);
     where.push('(s.so_number ILIKE $1 OR s.customer ILIKE $1 OR s.project_code ILIKE $1 OR s.destination ILIKE $1)');
   }
-  res.json(await query(`${SO_LIST} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY s.ship_date NULLS LAST, s.id DESC`, params));
+  const rows = await query(`${SO_LIST} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY s.ship_date NULLS LAST, s.id DESC`, params);
+  const fu = await exportFollowupsFor(rows);
+  for (const r of rows) {
+    const x = fu.get(r.id)!;
+    r.followup = { label: x.label, tone: x.tone, state: x.state, needs_action: x.needs_action, preship: x.preship, workflow: x.workflow };
+  }
+  res.json(rows);
 });
 
-async function loadSO(id: number) {
+export async function loadSO(id: number) {
   const so = await one(`${SO_LIST} WHERE s.id = $1`, [id]);
   if (!so) throw notFound('Sales order');
   so.consignments = await query('SELECT * FROM so_consignments WHERE so_id = $1 ORDER BY seq', [id]);
@@ -42,6 +49,36 @@ async function loadSO(id: number) {
      WHERE d.so_id = $1 ORDER BY d.created_at`,
     [id],
   );
+  so.followup = (await exportFollowupsFor([so])).get(so.id);
+  so.logistics_officer_name = so.logistics_officer_id ? (await one('SELECT name FROM users WHERE id = $1', [so.logistics_officer_id]))?.name : null;
+  so.bookings = await query(
+    `SELECT b.*, f.name AS forwarder_name, f.contact_name, f.email AS forwarder_email, sc.seq AS consignment_seq, u.name AS requested_by_name
+     FROM freight_bookings b JOIN freight_forwarders f ON f.id = b.forwarder_id LEFT JOIN so_consignments sc ON sc.id = b.so_consignment_id
+     LEFT JOIN users u ON u.id = b.requested_by WHERE b.so_id = $1 ORDER BY b.id DESC`, [id]);
+  so.customer_links = await query(
+    `SELECT l.*, sc.seq AS consignment_seq FROM customer_links l LEFT JOIN so_consignments sc ON sc.id = l.so_consignment_id WHERE l.so_id = $1 ORDER BY l.id DESC`, [id]);
+  const lfiles = await query(`SELECT c.link_id, c.doc_type, f.id AS file_id, f.original_name, f.size_bytes FROM customer_link_files c JOIN files f ON f.id = c.file_id
+     JOIN customer_links l ON l.id = c.link_id WHERE l.so_id = $1 ORDER BY c.id`, [id]);
+  for (const l of so.customer_links) l.files = lfiles.filter((f) => f.link_id === l.id);
+  so.rfqs = await query(
+    `SELECT r.*, sc.seq AS consignment_seq, f.original_name AS packing_name, u.name AS created_by_name FROM freight_rfqs r
+     LEFT JOIN so_consignments sc ON sc.id = r.so_consignment_id LEFT JOIN files f ON f.id = r.packing_list_file_id LEFT JOIN users u ON u.id = r.created_by
+     WHERE r.so_id = $1 ORDER BY r.id DESC`, [id]);
+  const recips = await query(`SELECT x.*, f.name, f.contact_name, f.email FROM freight_rfq_recipients x JOIN freight_forwarders f ON f.id = x.forwarder_id
+     JOIN freight_rfqs r ON r.id = x.rfq_id WHERE r.so_id = $1 ORDER BY f.name`, [id]);
+  for (const r of so.rfqs) r.recipients = recips.filter((x) => x.rfq_id === r.id);
+  so.messages = await query(
+    `SELECT m.*, u.name AS sent_by_name FROM outbound_messages m LEFT JOIN users u ON u.id = m.sent_by WHERE m.so_id = $1 ORDER BY m.created_at DESC, m.id DESC`, [id]);
+  const last = (k: 'booking_id' | 'customer_link_id', ref: number) => so.messages.find((m: any) => m[k] === ref && m.status !== 'failed') ?? null;
+  for (const b of so.bookings) b.last_message = last('booking_id', b.id);
+  for (const l of so.customer_links) l.last_message = last('customer_link_id', l.id);
+  // The web reuses the import RFQ / booking screens, which key shipments by consignment_id.
+  for (const x of [...so.bookings, ...so.rfqs, ...so.customer_links]) x.consignment_id = x.so_consignment_id;
+  for (const r of so.rfqs) {
+    const sent = so.messages.filter((m: any) => m.rfq_id === r.id && m.status !== 'failed');
+    r.last_message = sent[0] ?? null;
+    r.sent_count = new Set(sent.map((m: any) => m.to_addr)).size;
+  }
   return so;
 }
 

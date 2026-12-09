@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { one, query } from '../db.js';
 import { followupsFor } from '../followup.js';
+import { exportFollowupsFor } from '../exportFollowup.js';
 
 /** Dashboard v2: one filtered snapshot for the function bands, the pending work queue and notifications. */
 export const overviewRouter = Router();
@@ -135,6 +136,27 @@ overviewRouter.get('/', async (req, res) => {
   for (const s of soOpen) pending.push({ type: 'Export', owner: 'Logistics', ref: s.so_number, link: `/sos/${s.id}`, party: s.customer, project: s.project_code,
     stage: s.next_activity ? `Next: ${s.next_activity}` : 'Complete export', detail: `${s.destination || '—'} · ${s.done}/${s.total} activities`,
     due: s.days_left, age: days(s.created_at), priority: s.days_left !== null && s.days_left <= 5 ? 'High' : s.days_left !== null && s.days_left <= 14 ? 'Medium' : 'Low' });
+  const efu = await exportFollowupsFor(soOpen);
+  const exFu = { freight_to_book: 0, quotes_out: 0, quotes_in: 0, awaiting_forwarder: 0, insurance: 0, customer_link: 0, awaiting_customer: 0, customer_review: 0, booked: 0, preship: 0 };
+  for (const s of soOpen) {
+    for (const t of efu.get(s.id)?.targets ?? []) {
+      const base = { ref: s.so_number + (t.seq ? ` · C${t.seq}` : ''), link: `/sos/${s.id}`, party: s.customer, project: s.project_code, owner: 'Logistics', due: t.days_to_due, age: days(s.created_at) };
+      const soon = t.days_to_due !== null && t.days_to_due <= 10 ? 'High' : 'Medium';
+      switch (t.state) {
+        case 'freight_to_arrange': case 'unknown_incoterm':
+          exFu.freight_to_book++; pending.push({ ...base, type: 'Export', stage: t.state === 'unknown_incoterm' ? 'Set Incoterm' : 'Book freight', detail: `${s.incoterms || 'No Incoterm'} · Fabtech books main freight`, priority: soon }); break;
+        case 'quotes_requested': exFu.quotes_out++; break;
+        case 'quotes_in': exFu.quotes_in++; pending.push({ ...base, type: 'Export', stage: 'Award quote', detail: t.label, priority: 'High' }); break;
+        case 'booking_requested': exFu.awaiting_forwarder++; break;
+        case 'insurance_needed': exFu.insurance++; pending.push({ ...base, type: 'Export', stage: 'Cargo insurance', detail: `${s.incoterms} · Fabtech insures the cargo`, priority: 'High' }); break;
+        case 'awaiting_customer_link': exFu.customer_link++; pending.push({ ...base, type: 'Customer', stage: 'Send customer link', detail: `${s.incoterms} · buyer arranges freight`, priority: soon }); break;
+        case 'awaiting_customer': case 'correction_requested': exFu.awaiting_customer++; break;
+        case 'customer_submitted': exFu.customer_review++; pending.push({ ...base, type: 'Customer', stage: "Review buyer's booking", detail: 'Customer submitted forwarder, booking and cut-off', priority: 'High' }); break;
+        case 'booked': case 'customer_confirmed': exFu.booked++; break;
+      }
+      if (t.preship) { exFu.preship++; pending.push({ ...base, type: 'Export', stage: 'Export declaration & docs', detail: `Cut-off / ETD in ${t.days_to_due} day${t.days_to_due === 1 ? '' : 's'}`, priority: 'High' }); }
+    }
+  }
   const exportMix = showExport ? await query(`
     SELECT a.name, a.seq, count(*) FILTER (WHERE a.status = 'done')::int AS done, count(*) FILTER (WHERE a.status = 'na')::int AS na,
       count(*) FILTER (WHERE a.status = 'pending')::int AS pending
@@ -179,7 +201,7 @@ overviewRouter.get('/', async (req, res) => {
     },
     import: { pipeline, incoterms: Object.entries(incoterms).map(([code, count]) => ({ code, count })).sort((a, b) => b.count - a.count), arrivals, followup: fuCounts, show: showImport },
     clearance: { in_progress: inProg.slice(0, 6), activity_mix: activityMix, avg_days: avg(clearedIn), avg_days_prev: avg(clearedPrev), cleared_period: clearedIn.length, ready: readyToClear.length, show: showImport },
-    export: { status: soStatus, due: soOpen.filter((s) => s.ship_date).slice(0, 5), activity_mix: exportMix, value_open: soOpen.reduce((s, x) => s + Number(x.value || 0), 0), show: showExport },
+    export: { status: soStatus, due: soOpen.filter((s) => s.ship_date).slice(0, 5), activity_mix: exportMix, value_open: soOpen.reduce((s, x) => s + Number(x.value || 0), 0), followup: exFu, show: showExport },
     costs: { ...cost, byProject, byAccount, byActivity, trend },
     pending,
     notifications: { unread, items: notes },

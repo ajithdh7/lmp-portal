@@ -48,7 +48,7 @@ export interface SupplierNotice {
   last_message?: OutboundMessage | null;
 }
 export interface OutboundMessage {
-  id: number; booking_id: number | null; notice_id: number | null; rfq_id: number | null; kind: 'booking_request' | 'supplier_link' | 'rfq'; method: 'lmp_email' | 'outlook';
+  id: number; booking_id: number | null; notice_id: number | null; rfq_id: number | null; kind: 'booking_request' | 'supplier_link' | 'rfq' | 'customer_link'; method: 'lmp_email' | 'outlook';
   attachments: string;
   status: 'sent' | 'failed' | 'prepared'; to_addr: string; cc_addr: string; subject: string; body: string; error: string;
   sent_by_name: string | null; created_at: string;
@@ -85,8 +85,33 @@ export interface SO {
   ship_date: string | null; project_code: string; doc_status: 'Not Started' | 'In Progress' | 'Completed'; is_partial: boolean;
   days_left: number | null; consignment_count: number; shipped_count: number; total_steps: number; closed_steps: number; total_cost: number;
   consignments?: SOConsignment[]; activities?: Activity[]; documents?: Doc[];
+  logistics_officer_id: number | null; logistics_officer_name?: string | null; bl_awb: string; vessel: string; booking_ref: string; forwarder_name: string;
+  cutoff_date: string | null; etd: string | null; eta: string | null; insurance_ref: string; shipped: boolean;
+  followup?: ExportFollowup; bookings?: (Booking & { insurance_ref: string })[]; rfqs?: Rfq[]; customer_links?: CustomerLink[]; messages?: OutboundMessage[];
 }
-export interface SOConsignment { id: number; seq: number; boe: string; carrier: string; qty_pct: number | null; dispatch_date: string | null; weight: string; shipped: boolean }
+export interface SOConsignment {
+  id: number; seq: number; boe: string; carrier: string; qty_pct: number | null; dispatch_date: string | null; weight: string; shipped: boolean;
+  bl_awb: string; vessel: string; booking_ref: string; forwarder_name: string; cutoff_date: string | null; etd: string | null; eta: string | null;
+}
+export interface ExportRule {
+  codes: string[]; label: string; freight: string; export_clearance: string; insurance: string; import_clearance: string; action: string; trigger: string;
+  workflow: 'booking' | 'customer'; insurance_required: boolean; seller_import_clearance: boolean;
+}
+export interface ExportTarget {
+  consignment_id: number | null; seq: number | null; state: string; label: string; tone: Tone; needs_action: boolean;
+  due: string | null; days_to_due: number | null; preship: boolean; shipped: boolean; booking: Booking | null; link: CustomerLink | null;
+}
+export interface ExportFollowup {
+  incoterm: string; rule: ExportRule | null; workflow: 'booking' | 'customer' | null; label: string; tone: Tone; state: string;
+  needs_action: boolean; preship: boolean; targets: ExportTarget[];
+}
+export interface CustomerLink {
+  id: number; so_id: number; consignment_id: number | null; consignment_seq?: number | null; token: string;
+  status: 'Awaiting Customer' | 'Submitted' | 'Correction Requested' | 'Confirmed' | 'Revoked'; customer_email: string; expires_at: string;
+  forwarder_name: string; forwarder_contact: string; booking_ref: string; mode: string; vessel: string; collection_date: string | null; cutoff_date: string | null;
+  etd: string | null; eta: string | null; customer_note: string; submitted_at: string | null; review_note: string;
+  files?: { link_id: number; doc_type: string; file_id: number; original_name: string; size_bytes: number }[]; last_message?: OutboundMessage | null;
+}
 
 export interface PaymentAccount { id: number; name: string; type: string; direction: 'IMPORT' | 'EXPORT' | 'BOTH'; active: boolean }
 export interface TaxCode { code: string; description: string; classification: 'IMPORT' | 'EXPORT' | 'LOCAL' }

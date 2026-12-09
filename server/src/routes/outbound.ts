@@ -13,7 +13,7 @@ const lo = requirePermission('shipment:update');
 const d = (v: string | null) => (v ? new Date(v + 'T00:00:00Z').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }) : 'to be advised');
 
 /** Public address of the web app, for links in emails. */
-function appUrl(req: Request) {
+export function appUrl(req: Request) {
   const env = process.env.PUBLIC_URL?.replace(/\/$/, '');
   if (env) return env;
   const origin = req.get('origin');

@@ -14,6 +14,7 @@ import { Settings } from './pages/Settings';
 import { SODetail } from './pages/SODetail';
 import { SOList } from './pages/SOList';
 import { SupplierPortal } from './pages/SupplierPortal';
+import { CustomerPortal } from './pages/CustomerPortal';
 import { Upload } from './pages/Upload';
 
 export function App() {
@@ -21,6 +22,7 @@ export function App() {
   const loc = useLocation();
   // Public page for suppliers: works without an LMP account.
   if (loc.pathname.startsWith('/supplier/')) return <SupplierPortal token={loc.pathname.split('/')[2] ?? ''} />;
+  if (loc.pathname.startsWith('/customer/')) return <CustomerPortal token={loc.pathname.split('/')[2] ?? ''} />;
   if (loading) return <Loading />;
   if (!me) return <Login />;
   return (
