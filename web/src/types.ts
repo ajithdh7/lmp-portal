@@ -66,7 +66,7 @@ export interface POClearance {
 }
 
 export interface Activity {
-  id: number; seq: number; name: string; status: 'pending' | 'done' | 'na'; reference: string; amount: number | null;
+  id: number; seq: number; name: string; status: 'pending' | 'done' | 'na'; reference: string; amount: number | null; so_consignment_id?: number | null;
   paid_on: string | null; payment_account_id: number | null; account_name: string | null;
   receipt_file_id: number | null; receipt_name: string | null; updated_by_name: string | null; updated_at: string;
 }
@@ -82,7 +82,7 @@ export interface Clearance {
 
 export interface SO {
   id: number; so_number: string; customer: string; destination: string; incoterms: string; value: number; currency: string;
-  ship_date: string | null; project_code: string; doc_status: 'Not Started' | 'In Progress' | 'Completed'; is_partial: boolean;
+  ship_date: string | null; project_code: string; doc_status: 'Not Started' | 'In Progress' | 'Partially Completed' | 'Completed'; is_partial: boolean;
   days_left: number | null; consignment_count: number; shipped_count: number; total_steps: number; closed_steps: number; total_cost: number;
   consignments?: SOConsignment[]; activities?: Activity[]; documents?: Doc[];
   logistics_officer_id: number | null; logistics_officer_name?: string | null; bl_awb: string; vessel: string; booking_ref: string; forwarder_name: string;
@@ -92,6 +92,11 @@ export interface SO {
 export interface SOConsignment {
   id: number; seq: number; boe: string; carrier: string; qty_pct: number | null; dispatch_date: string | null; weight: string; shipped: boolean;
   bl_awb: string; vessel: string; booking_ref: string; forwarder_name: string; cutoff_date: string | null; etd: string | null; eta: string | null;
+  doc_status: 'Not Started' | 'In Progress' | 'Completed'; completed_at: string | null;
+}
+export interface ExportUnit {
+  so_id: number; so_number: string; customer: string; destination: string; project_code: string; ship_date: string | null; days_left: number | null;
+  consignment_id: number | null; consignment_seq: number | null; consignment_total: number; doc_status: string; total_steps: number; closed_steps: number; total_cost: number;
 }
 export interface ExportRule {
   codes: string[]; label: string; freight: string; export_clearance: string; insurance: string; import_clearance: string; action: string; trigger: string;

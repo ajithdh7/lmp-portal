@@ -351,3 +351,7 @@ table.qt tr.low td{background:#f0fdf4}
 .rp-sub{width:auto!important;min-width:70%}
 
 .fu-cell{min-width:200px;max-width:260px}.fu-cell .bdg{white-space:normal;line-height:1.35}
+.unit-tabs{display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+.unit-tab{background:var(--card,#fff);border:1px solid var(--border);border-radius:var(--radius);padding:10px 14px;text-align:left;cursor:pointer;min-width:220px;font:inherit}
+.unit-tab .t{font-weight:600;font-size:13px;margin-bottom:6px}.unit-tab .m{display:flex;gap:8px;align-items:center;font-size:11px;color:var(--muted,#667)}
+.unit-tab.on{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 25%,transparent)}

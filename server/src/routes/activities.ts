@@ -48,6 +48,7 @@ activitiesRouter.patch('/:id', upload.single('receipt'), async (req, res) => {
         b.payment_account_id ?? null, fileId, req.user!.id, id],
     );
     if (act.so_id) await db.query(`UPDATE sales_orders SET doc_status='In Progress', updated_at=now() WHERE id=$1 AND doc_status='Not Started'`, [act.so_id]);
+    if (act.so_consignment_id) await db.query(`UPDATE so_consignments SET doc_status='In Progress' WHERE id=$1 AND doc_status='Not Started'`, [act.so_consignment_id]);
     await audit(db, req.user!.id, 'record_activity', 'activity', id, { ...b, receipt: req.file?.originalname });
     return one(`${ACTIVITY_SELECT} WHERE a.id = $1`, [id], db);
   });

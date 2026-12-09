@@ -131,11 +131,25 @@ overviewRouter.get('/', async (req, res) => {
       (SELECT count(*) FROM activities a WHERE a.so_id = s.id AND a.status <> 'pending')::int AS done,
       (SELECT a.name FROM activities a WHERE a.so_id = s.id AND a.status = 'pending' ORDER BY a.seq LIMIT 1) AS next_activity
     FROM sales_orders s WHERE ${soWhere} ORDER BY s.ship_date NULLS LAST`, [f.project]) : [];
-  const soStatus = ['Not Started', 'In Progress', 'Completed'].map((s) => ({ status: s, count: sos.filter((x) => x.doc_status === s).length }));
+  const soStatus = ['Not Started', 'In Progress', 'Completed'].map((s) => ({ status: s, count: sos.filter((x) => (x.doc_status === 'Partially Completed' ? 'In Progress' : x.doc_status) === s).length }));
   const soOpen = sos.filter((s) => s.doc_status !== 'Completed');
-  for (const s of soOpen) pending.push({ type: 'Export', owner: 'Logistics', ref: s.so_number, link: `/sos/${s.id}`, party: s.customer, project: s.project_code,
-    stage: s.next_activity ? `Next: ${s.next_activity}` : 'Complete export', detail: `${s.destination || '—'} · ${s.done}/${s.total} activities`,
-    due: s.days_left, age: days(s.created_at), priority: s.days_left !== null && s.days_left <= 5 ? 'High' : s.days_left !== null && s.days_left <= 14 ? 'Medium' : 'Low' });
+  // One pending row per export unit (whole SO, or each consignment of a partial SO) that has not completed its export steps.
+  const units = soOpen.length ? await query(`
+    SELECT a.so_id, a.so_consignment_id, sc.seq, count(*)::int AS total, count(*) FILTER (WHERE a.status <> 'pending')::int AS done,
+      (array_agg(a.name ORDER BY a.seq) FILTER (WHERE a.status = 'pending'))[1] AS next_activity
+    FROM activities a LEFT JOIN so_consignments sc ON sc.id = a.so_consignment_id
+    WHERE a.so_id = ANY($1) AND COALESCE(sc.doc_status, '') <> 'Completed' GROUP BY 1, 2, 3`, [soOpen.map((s) => s.id)]) : [];
+  const soCons = soOpen.length ? await query(`SELECT id, so_id, seq FROM so_consignments WHERE so_id = ANY($1) AND doc_status <> 'Completed' ORDER BY seq`, [soOpen.map((s) => s.id)]) : [];
+  for (const s of soOpen) {
+    const none = { total: 0, done: 0, next_activity: null };
+    const cons = s.is_partial ? soCons.filter((c) => c.so_id === s.id) : [];
+    const rows = cons.length
+      ? cons.map((c) => ({ ...none, seq: c.seq, ...(units.find((u) => u.so_consignment_id === c.id) ?? {}) }))
+      : [{ ...none, seq: null, ...(units.find((u) => u.so_id === s.id && !u.so_consignment_id) ?? {}) }];
+    for (const u of rows) pending.push({ type: 'Export', owner: 'Logistics', ref: s.so_number + (u.seq ? ` · C${u.seq}` : ''), link: `/sos/${s.id}`, party: s.customer, project: s.project_code,
+      stage: !u.total ? 'Start export activities' : u.next_activity ? `Next: ${u.next_activity}` : 'Complete export', detail: `${s.destination || '—'} · ${u.done}/${u.total} activities`,
+      due: s.days_left, age: days(s.created_at), priority: s.days_left !== null && s.days_left <= 5 ? 'High' : s.days_left !== null && s.days_left <= 14 ? 'Medium' : 'Low' });
+  }
   const efu = await exportFollowupsFor(soOpen);
   const exFu = { freight_to_book: 0, quotes_out: 0, quotes_in: 0, awaiting_forwarder: 0, insurance: 0, customer_link: 0, awaiting_customer: 0, customer_review: 0, booked: 0, preship: 0 };
   for (const s of soOpen) {

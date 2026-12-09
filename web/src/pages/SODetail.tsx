@@ -18,16 +18,18 @@ export function SODetail() {
   const [modal, setModal] = useState<Partial<SOConsignment> | null>(null);
   const [ship, setShip] = useState<{ bl_awb: string; etd: string; eta: string } | null>(null);
   const hasActs = (so?.activities?.length ?? 0) > 0;
+  // Partial SOs run export activities per consignment, like one clearance per import consignment.
+  const perCons = !!so?.is_partial && (so?.consignments?.length ?? 0) > 0;
 
-  const start = async () => {
-    const r = await run(() => api.post<SO>(`/sos/${id}/activities`), `✓ Export activities started for ${so?.so_number}`);
-    if (r) nav(`/export-activities/${id}`);
+  const start = async (consignment_id: number | null = null, seq?: number) => {
+    const r = await run(() => api.post<SO>(`/sos/${id}/activities`, { consignment_id }), `✓ Export activities started for ${seq ? `consignment ${seq}` : so?.so_number}`);
+    if (r) nav(`/export-activities/${id}${consignment_id ? `?c=${consignment_id}` : ''}`);
   };
 
   usePage(
     'Export — SO detail',
     <>
-      {so && !hasActs && can('export:record') && <button className="btn btn-p btn-sm" disabled={busy} onClick={start}><i className="ti ti-file-check" />Start export activities</button>}
+      {so && !perCons && !hasActs && can('export:record') && <button className="btn btn-p btn-sm" disabled={busy} onClick={() => start()}><i className="ti ti-file-check" />Start export activities</button>}
       {hasActs && <button className="btn btn-p btn-sm" onClick={() => nav(`/export-activities/${id}`)}><i className="ti ti-clipboard-list" />Manage export activities</button>}
       <button className="btn btn-sm" onClick={() => nav('/sos')}><i className="ti ti-list" />Back to queue</button>
     </>,
@@ -61,7 +63,7 @@ export function SODetail() {
 
       {so.followup && <ExportFollowup so={so} onChange={setData} />}
 
-      <div className="section-title"><i className="ti ti-git-branch" /> {so.is_partial ? `Partial dispatch — ${cons.filter((c) => c.shipped).length}/${cons.length} consignments shipped` : 'Dispatch'}</div>
+      <div className="section-title"><i className="ti ti-git-branch" /> {so.is_partial ? `Partial dispatch — ${cons.filter((c) => c.shipped).length}/${cons.length} shipped · ${cons.filter((c) => c.doc_status === 'Completed').length}/${cons.length} export activities completed` : 'Dispatch'}</div>
       {cons.map((c) => (
         <div className="seg" key={c.id}>
           <div className={`sn ${c.shipped ? 'done' : ''}`}>{c.seq}</div>
@@ -69,6 +71,14 @@ export function SODetail() {
             <div className="row" style={{ marginBottom: 5 }}>
               <span style={{ fontWeight: 600, fontSize: 12 }}>Consignment {c.seq}{c.qty_pct !== null && ` — ${c.qty_pct}%`}</span>
               {c.shipped ? <Badge c="bs" icon="ti-circle-check">Shipped</Badge> : <Badge c="bw" icon="ti-clock">Pending dispatch</Badge>}
+              {perCons && <span className="small muted">Export activities:</span>}
+              {perCons && <StatusBadge s={c.doc_status} />}
+              {perCons && (() => {
+                const n = (so.activities ?? []).filter((a) => a.so_consignment_id === c.id);
+                return n.length
+                  ? <span className="small muted">{n.filter((a) => a.status !== 'pending').length}/{n.length} steps · {aed(n.filter((a) => a.status === 'done').reduce((t, a) => t + (a.amount ?? 0), 0))}</span>
+                  : null;
+              })()}
             </div>
             <div className="seg-meta">
               <span><strong>BOE:</strong> {c.boe || '—'}</span><span><strong>Carrier:</strong> {c.carrier || '—'}</span>
@@ -77,6 +87,11 @@ export function SODetail() {
               {c.cutoff_date && <span><strong>Cut-off:</strong> {fmtDate(c.cutoff_date)}</span>}
               {c.etd && <span><strong>ETD → ETA:</strong> {fmtDate(c.etd)} → {fmtDate(c.eta)}</span>}
             </div>
+          </div>
+          <div className="row">
+            {perCons && (so.activities ?? []).some((a) => a.so_consignment_id === c.id)
+              ? <button className="btn btn-sm" onClick={() => nav(`/export-activities/${id}?c=${c.id}`)}><i className="ti ti-clipboard-list" />{c.doc_status === 'Completed' ? 'View activities' : 'Open activities'}</button>
+              : perCons && can('export:record') && <button className="btn btn-p btn-sm" disabled={busy} onClick={() => start(c.id, c.seq)}><i className="ti ti-file-check" />Start export activities</button>}
           </div>
           {editable && (
             <div className="row">

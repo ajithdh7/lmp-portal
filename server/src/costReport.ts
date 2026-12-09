@@ -53,9 +53,9 @@ export async function loadLines(f: CostFilters): Promise<CostLine[]> {
     LEFT JOIN payment_accounts pa ON pa.id = a.payment_account_id LEFT JOIN cost_postings cp ON cp.activity_id = a.id
     WHERE a.status = 'done' AND COALESCE(a.amount, 0) > 0
     UNION ALL
-    SELECT a.id, COALESCE(a.paid_on, cp.posted_at::date, a.updated_at::date), 'EXPORT', s.id, s.so_number, s.customer, s.project_code, COALESCE(s.incoterms, ''), NULL, NULL,
-      s.so_number, s.id, s.doc_status, a.name, COALESCE(pa.name, 'Unassigned'), COALESCE(a.reference, ''), a.amount::float, cp.id IS NOT NULL, s.value::float, COALESCE(s.currency, 'AED')
-    FROM activities a JOIN sales_orders s ON s.id = a.so_id
+    SELECT a.id, COALESCE(a.paid_on, cp.posted_at::date, a.updated_at::date), 'EXPORT', s.id, s.so_number, s.customer, s.project_code, COALESCE(s.incoterms, ''), lo.name, sc.seq,
+      s.so_number || COALESCE('/C' || sc.seq, ''), s.id, COALESCE(sc.doc_status, s.doc_status), a.name, COALESCE(pa.name, 'Unassigned'), COALESCE(a.reference, ''), a.amount::float, cp.id IS NOT NULL, s.value::float, COALESCE(s.currency, 'AED')
+    FROM activities a JOIN sales_orders s ON s.id = a.so_id LEFT JOIN so_consignments sc ON sc.id = a.so_consignment_id LEFT JOIN users lo ON lo.id = s.logistics_officer_id
     LEFT JOIN payment_accounts pa ON pa.id = a.payment_account_id LEFT JOIN cost_postings cp ON cp.activity_id = a.id
     WHERE a.status = 'done' AND COALESCE(a.amount, 0) > 0
     ORDER BY 2, 1`);

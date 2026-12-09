@@ -610,3 +610,53 @@ describe('export Incoterm routing (Fabtech as seller)', () => {
     expect((await agents.logistics.get('/api/settings/export-incoterms')).body.rules).toHaveLength(7);
   });
 });
+
+describe('export activities per consignment', () => {
+  it('runs export steps, completion and cost posting for each consignment, and rolls the SO up', async () => {
+    const CSV = [
+      'DocNum,CardName,DocDate,DocDueDate,DocTotal,Incoterms,Project,TaxCode,Destination,U_ConsNo,U_BOE,U_Carrier,U_QtyPct,U_DispatchDate,U_Weight',
+      'SO-P-1,Split Co,2025-07-01,2099-08-10,60000,CIF,PRJ-21,EXPZERO,Doha,1,EB-1,Agility,60,2099-08-01,2 t',
+      'SO-P-1,Split Co,2025-07-01,2099-08-10,60000,CIF,PRJ-21,EXPZERO,Doha,2,EB-2,Agility,40,2099-08-09,1 t',
+    ].join('\n');
+    expect((await agents.logistics.post('/api/uploads').field('type', 'SO').attach('file', Buffer.from(CSV), 'so.csv')).status).toBe(201);
+    const id = (await agents.logistics.get('/api/sos?q=SO-P-1')).body[0].id;
+    let so = (await agents.logistics.get(`/api/sos/${id}`)).body;
+    expect(so.is_partial).toBe(true);
+    const [c1, c2] = so.consignments;
+    expect((await agents.logistics.post(`/api/sos/${id}/activities`).send({})).status).toBe(400); // choose the consignment
+    so = (await agents.logistics.post(`/api/sos/${id}/activities`).send({ consignment_id: c1.id })).body;
+    expect(so.activities.filter((a: any) => a.so_consignment_id === c1.id)).toHaveLength(5);
+    expect((await agents.logistics.post(`/api/sos/${id}/activities`).send({ consignment_id: c1.id })).status).toBe(409);
+    so = (await agents.logistics.post(`/api/sos/${id}/activities`).send({ consignment_id: c2.id })).body;
+    expect(so.activities).toHaveLength(10);
+    expect(so.consignments.map((c: any) => c.doc_status)).toEqual(['In Progress', 'In Progress']);
+    // Finish consignment 1 only.
+    expect((await agents.logistics.post(`/api/sos/${id}/complete`).send({ consignment_id: c1.id })).status).toBe(400); // steps open
+    for (const a of so.activities.filter((x: any) => x.so_consignment_id === c1.id)) {
+      await agents.customs.patch(`/api/activities/${a.id}`).field('status', 'done').field('reference', `C1-${a.seq}`).field('amount', '100');
+    }
+    const done = (await agents.logistics.post(`/api/sos/${id}/complete`).send({ consignment_id: c1.id })).body;
+    expect(done).toMatchObject({ ref: 'SO-P-1/C1', consignment: 1, total: 500, so_status: 'Partially Completed' });
+    so = (await agents.logistics.get(`/api/sos/${id}`)).body;
+    expect(so.doc_status).toBe('Partially Completed');
+    const locked = so.activities.find((a: any) => a.so_consignment_id === c1.id);
+    expect((await agents.customs.patch(`/api/activities/${locked.id}`).field('status', 'na')).status).toBe(409);
+    const open2 = so.activities.find((a: any) => a.so_consignment_id === c2.id);
+    expect((await agents.customs.patch(`/api/activities/${open2.id}`).field('status', 'na')).status).toBe(200);
+    const units = (await agents.logistics.get('/api/sos/export-units')).body.filter((u: any) => u.so_number === 'SO-P-1');
+    expect(units.map((u: any) => [u.consignment_seq, u.doc_status, u.total_cost])).toEqual([[2, 'In Progress', 0], [1, 'Completed', 500]]);
+    const ov = (await agents.logistics.get('/api/overview?trade=export&period=all')).body;
+    const step = (p: any) => p.type === 'Export' && /^(Next:|Complete export|Start export)/.test(p.stage);
+    expect(ov.pending.some((p: any) => p.ref === 'SO-P-1 · C2' && step(p))).toBe(true);
+    expect(ov.pending.some((p: any) => p.ref === 'SO-P-1 · C1' && step(p))).toBe(false);
+    // Finish consignment 2: the SO completes and both cost sets are on the report, traceable per consignment.
+    for (const a of so.activities.filter((x: any) => x.so_consignment_id === c2.id)) {
+      await agents.customs.patch(`/api/activities/${a.id}`).field('status', 'done').field('reference', `C2-${a.seq}`).field('amount', '50');
+    }
+    expect((await agents.logistics.post(`/api/sos/${id}/complete`).send({ consignment_id: c2.id })).body).toMatchObject({ total: 250, so_status: 'Completed' });
+    expect((await agents.logistics.get(`/api/sos/${id}`)).body.doc_status).toBe('Completed');
+    const lines = (await agents.finance.get('/api/reports/cost?q=SO-P-1')).body.lines;
+    expect(lines.filter((l: any) => l.ref === 'SO-P-1/C1')).toHaveLength(5);
+    expect(lines.filter((l: any) => l.ref === 'SO-P-1/C2' && l.consignment === 2)).toHaveLength(5);
+  });
+});

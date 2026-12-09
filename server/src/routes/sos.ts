@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { requirePermission } from '../auth.js';
-import { audit, one, query, tx } from '../db.js';
+import { audit, one, query, tx, type Db } from '../db.js';
 import { HttpError, notFound } from '../errors.js';
 import { isAllowedMime, saveFile } from '../storage.js';
 import { upload } from '../upload.js';
@@ -37,6 +37,18 @@ sosRouter.get('/', async (req, res) => {
     r.followup = { label: x.label, tone: x.tone, state: x.state, needs_action: x.needs_action, preship: x.preship, workflow: x.workflow };
   }
   res.json(rows);
+});
+
+/** Export activity sets: one per whole SO, or one per consignment of a partial SO. */
+sosRouter.get('/export-units', async (_req, res) => {
+  res.json(await query(`
+    SELECT s.id AS so_id, s.so_number, s.customer, s.destination, s.project_code, s.ship_date, (s.ship_date - CURRENT_DATE) AS days_left,
+      a.so_consignment_id AS consignment_id, sc.seq AS consignment_seq, (SELECT count(*) FROM so_consignments x WHERE x.so_id = s.id)::int AS consignment_total,
+      COALESCE(sc.doc_status, s.doc_status) AS doc_status, count(*)::int AS total_steps,
+      count(*) FILTER (WHERE a.status <> 'pending')::int AS closed_steps, COALESCE(sum(a.amount) FILTER (WHERE a.status = 'done'), 0)::float AS total_cost
+    FROM activities a JOIN sales_orders s ON s.id = a.so_id LEFT JOIN so_consignments sc ON sc.id = a.so_consignment_id
+    GROUP BY s.id, a.so_consignment_id, sc.seq, sc.doc_status
+    ORDER BY (COALESCE(sc.doc_status, s.doc_status) = 'Completed'), s.ship_date NULLS LAST, s.so_number, sc.seq NULLS FIRST`));
 });
 
 export async function loadSO(id: number) {
@@ -151,31 +163,71 @@ sosRouter.post('/:id/documents', requirePermission('documents:upload'), upload.s
   res.status(201).json(await loadSO(id));
 });
 
-/** "Start export activities": creates the configured export steps. */
+/** Each consignment of a partial SO runs its own export steps (like one clearance per import consignment); otherwise the whole SO does. */
+async function exportUnit(db: Db, so: any, consId: number | null | undefined) {
+  const cons = await query('SELECT * FROM so_consignments WHERE so_id = $1 ORDER BY seq', [so.id], db);
+  if (so.is_partial && cons.length) {
+    if (!consId) throw new HttpError(400, 'This SO ships in consignments: choose the consignment');
+    const c = cons.find((x: any) => x.id === consId);
+    if (!c) throw notFound('Consignment');
+    return { cons: c, all: cons, label: `${so.so_number} consignment ${c.seq}`, ref: `${so.so_number}/C${c.seq}` };
+  }
+  if (consId) throw new HttpError(400, 'This SO ships in full: its export steps cover the whole SO');
+  return { cons: null, all: cons, label: so.so_number, ref: so.so_number };
+}
+
+/** SO status from its consignments: Partially Completed while only some are done. */
+async function rollupSO(db: Db, soId: number, userId: number) {
+  const cons = await query('SELECT doc_status FROM so_consignments WHERE so_id = $1', [soId], db);
+  const done = cons.filter((c: any) => c.doc_status === 'Completed').length;
+  const status = done === cons.length ? 'Completed' : done > 0 ? 'Partially Completed' : 'In Progress';
+  await db.query(`UPDATE sales_orders SET doc_status=$1, completed_by = CASE WHEN $1 = 'Completed' THEN $2::int END,
+    completed_at = CASE WHEN $1 = 'Completed' THEN now() END, updated_at=now() WHERE id=$3`, [status, userId, soId]);
+  return status;
+}
+
+const unitBody = z.object({ consignment_id: z.number().int().nullable().optional() });
+
+/** "Start export activities": creates the configured export steps for the whole SO or one consignment. */
 sosRouter.post('/:id/activities', requirePermission('export:record'), async (req, res) => {
   const id = Number(req.params.id);
+  const { consignment_id } = unitBody.parse(req.body ?? {});
   await tx(async (db) => {
     const so = await one('SELECT * FROM sales_orders WHERE id=$1 FOR UPDATE', [id], db);
     if (!so) throw notFound('Sales order');
-    if (await one('SELECT 1 FROM activities WHERE so_id=$1', [id], db)) throw new HttpError(409, 'Export activities are already started');
-    await createActivities(db, 'EXPORT', { soId: id });
-    await db.query(`UPDATE sales_orders SET doc_status='In Progress', updated_at=now() WHERE id=$1`, [id]);
-    await audit(db, req.user!.id, 'start_export', 'sales_order', id);
+    const u = await exportUnit(db, so, consignment_id);
+    if (await one('SELECT 1 FROM activities WHERE so_id=$1 AND so_consignment_id IS NOT DISTINCT FROM $2', [id, u.cons?.id ?? null], db)) {
+      throw new HttpError(409, `Export activities are already started for ${u.label}`);
+    }
+    await createActivities(db, 'EXPORT', { soId: id, soConsignmentId: u.cons?.id ?? null });
+    if (u.cons) await db.query(`UPDATE so_consignments SET doc_status='In Progress' WHERE id=$1`, [u.cons.id]);
+    await db.query(`UPDATE sales_orders SET doc_status = CASE WHEN doc_status = 'Not Started' THEN 'In Progress' ELSE doc_status END, updated_at=now() WHERE id=$1`, [id]);
+    await audit(db, req.user!.id, 'start_export', 'sales_order', so.so_number, { consignment: u.cons?.seq ?? null });
   });
   res.status(201).json(await loadSO(id));
 });
 
-/** "Complete export": every step Done or N/A, then costs are posted to the SO's project code. */
+/** "Complete export": every step Done or N/A, then costs are posted to the SO's project code, per consignment or whole SO. */
 sosRouter.post('/:id/complete', requirePermission('export:complete'), async (req, res) => {
   const id = Number(req.params.id);
+  const { consignment_id } = unitBody.parse(req.body ?? {});
   const out = await tx(async (db) => {
     const so = await one('SELECT * FROM sales_orders WHERE id=$1 FOR UPDATE', [id], db);
     if (!so) throw notFound('Sales order');
-    if (so.doc_status === 'Completed') throw new HttpError(409, 'Already completed');
-    if (!(await one('SELECT 1 FROM activities WHERE so_id=$1', [id], db))) throw new HttpError(400, 'Start the export activities first');
-    const total = await postCosts(db, { direction: 'EXPORT', projectCode: so.project_code, sourceRef: so.so_number, orderNumber: so.so_number, soId: id, userId: req.user!.id });
-    await db.query(`UPDATE sales_orders SET doc_status='Completed', completed_by=$1, completed_at=now(), updated_at=now() WHERE id=$2`, [req.user!.id, id]);
-    return { so_number: so.so_number, project_code: so.project_code, total };
+    const u = await exportUnit(db, so, consignment_id);
+    if ((u.cons ? u.cons.doc_status : so.doc_status) === 'Completed') throw new HttpError(409, `${u.label} is already completed`);
+    if (!(await one('SELECT 1 FROM activities WHERE so_id=$1 AND so_consignment_id IS NOT DISTINCT FROM $2', [id, u.cons?.id ?? null], db))) {
+      throw new HttpError(400, 'Start the export activities first');
+    }
+    const total = await postCosts(db, { direction: 'EXPORT', projectCode: so.project_code, sourceRef: u.ref, orderNumber: so.so_number, soId: id, soConsignmentId: u.cons?.id ?? null, userId: req.user!.id });
+    let status = 'Completed';
+    if (u.cons) {
+      await db.query(`UPDATE so_consignments SET doc_status='Completed', completed_by=$1, completed_at=now() WHERE id=$2`, [req.user!.id, u.cons.id]);
+      status = await rollupSO(db, id, req.user!.id);
+    } else {
+      await db.query(`UPDATE sales_orders SET doc_status='Completed', completed_by=$1, completed_at=now(), updated_at=now() WHERE id=$2`, [req.user!.id, id]);
+    }
+    return { so_number: so.so_number, ref: u.ref, consignment: u.cons?.seq ?? null, project_code: so.project_code, total, so_status: status };
   });
   res.json(out);
 });

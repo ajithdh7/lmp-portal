@@ -3,12 +3,12 @@ import { audit, one, query } from './db.js';
 import { HttpError } from './errors.js';
 
 /** Creates the ordered steps for a clearance (IMPORT) or an export SO (EXPORT) from the activity templates. */
-export async function createActivities(db: pg.PoolClient, kind: 'IMPORT' | 'EXPORT', owner: { clearanceId?: number; soId?: number }) {
+export async function createActivities(db: pg.PoolClient, kind: 'IMPORT' | 'EXPORT', owner: { clearanceId?: number; soId?: number; soConsignmentId?: number | null }) {
   const templates = await query('SELECT seq, name, payment_account_id FROM activity_templates WHERE kind = $1 ORDER BY seq', [kind], db);
   if (templates.length === 0) throw new HttpError(400, `No ${kind.toLowerCase()} activity steps are configured in Settings`);
   for (const t of templates) {
-    await db.query('INSERT INTO activities (clearance_id, so_id, seq, name, payment_account_id) VALUES ($1,$2,$3,$4,$5)', [
-      owner.clearanceId ?? null, owner.soId ?? null, t.seq, t.name, t.payment_account_id,
+    await db.query('INSERT INTO activities (clearance_id, so_id, so_consignment_id, seq, name, payment_account_id) VALUES ($1,$2,$3,$4,$5,$6)', [
+      owner.clearanceId ?? null, owner.soId ?? null, owner.soConsignmentId ?? null, t.seq, t.name, t.payment_account_id,
     ]);
   }
 }
@@ -25,11 +25,13 @@ export const ACTIVITY_SELECT = `SELECT a.*, pa.name AS account_name, f.original_
  */
 export async function postCosts(
   db: pg.PoolClient,
-  opts: { direction: 'IMPORT' | 'EXPORT'; projectCode: string; sourceRef: string; orderNumber: string; clearanceId?: number; soId?: number; userId: number },
+  opts: { direction: 'IMPORT' | 'EXPORT'; projectCode: string; sourceRef: string; orderNumber: string; clearanceId?: number; soId?: number; soConsignmentId?: number | null; userId: number },
 ) {
   const acts = await query(
-    `SELECT id, name, status, amount, payment_account_id FROM activities WHERE ${opts.clearanceId ? 'clearance_id' : 'so_id'} = $1 ORDER BY seq`,
-    [opts.clearanceId ?? opts.soId],
+    opts.clearanceId
+      ? 'SELECT id, name, status, amount, payment_account_id FROM activities WHERE clearance_id = $1 ORDER BY seq'
+      : 'SELECT id, name, status, amount, payment_account_id FROM activities WHERE so_id = $1 AND so_consignment_id IS NOT DISTINCT FROM $2 ORDER BY seq',
+    opts.clearanceId ? [opts.clearanceId] : [opts.soId, opts.soConsignmentId ?? null],
     db,
   );
   const open = acts.filter((a) => a.status === 'pending');
@@ -51,8 +53,10 @@ export async function postCosts(
 
 export async function lockedCheck(db: pg.PoolClient, activityId: number) {
   const row = await one(
-    `SELECT a.id, a.clearance_id, a.so_id, c.status AS clr_status, s.doc_status
+    `SELECT a.id, a.clearance_id, a.so_id, a.so_consignment_id, c.status AS clr_status,
+       CASE WHEN a.so_consignment_id IS NULL THEN s.doc_status ELSE sc.doc_status END AS doc_status
      FROM activities a LEFT JOIN clearances c ON c.id = a.clearance_id LEFT JOIN sales_orders s ON s.id = a.so_id
+     LEFT JOIN so_consignments sc ON sc.id = a.so_consignment_id
      WHERE a.id = $1 FOR UPDATE OF a`,
     [activityId],
     db,
@@ -61,5 +65,5 @@ export async function lockedCheck(db: pg.PoolClient, activityId: number) {
   if (row.clr_status === 'Cleared' || row.doc_status === 'Completed') {
     throw new HttpError(409, 'This record is closed and its costs are posted; it can no longer be changed');
   }
-  return row as { id: number; clearance_id: number | null; so_id: number | null };
+  return row as { id: number; clearance_id: number | null; so_id: number | null; so_consignment_id: number | null };
 }

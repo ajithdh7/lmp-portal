@@ -185,7 +185,10 @@ export async function seedDemo(log = console.log) {
         s1, i + 1, boe, 'Agility', daysFromNow(dep), '3,100 kg', ok, ok ? new Date() : null,
       ]);
     }
-    await createActivities(db, 'EXPORT', { soId: s1 });
+    // Partial SO: export steps run per consignment; consignment 1 (shipped) is under way.
+    const sc1 = (await one('SELECT id FROM so_consignments WHERE so_id = $1 AND seq = 1', [s1], db))!.id as number;
+    await createActivities(db, 'EXPORT', { soId: s1, soConsignmentId: sc1 });
+    await db.query(`UPDATE so_consignments SET doc_status='In Progress' WHERE id=$1`, [sc1]);
     await record('so_id', s1, 1, 'done', 'EXBOE-339', 0);
     await record('so_id', s1, 2, 'done', 'DPW-991', 1100);
     await db.query(`UPDATE sales_orders SET doc_status='In Progress' WHERE id=$1`, [s1]);
