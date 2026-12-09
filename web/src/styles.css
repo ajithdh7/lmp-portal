@@ -355,3 +355,18 @@ table.qt tr.low td{background:#f0fdf4}
 .unit-tab{background:var(--card,#fff);border:1px solid var(--border);border-radius:var(--radius);padding:10px 14px;text-align:left;cursor:pointer;min-width:220px;font:inherit}
 .unit-tab .t{font-weight:600;font-size:13px;margin-bottom:6px}.unit-tab .m{display:flex;gap:8px;align-items:center;font-size:11px;color:var(--muted,#667)}
 .unit-tab.on{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 25%,transparent)}
+.clog{background:#fff;border:1px solid var(--border);border-radius:var(--radius);margin:4px 0 14px;overflow:hidden}
+.clog-head{display:flex;align-items:center;gap:10px;width:100%;padding:10px 14px;background:none;border:0;cursor:pointer;font:inherit;text-align:left;color:inherit}
+.clog-head:hover{background:var(--bg,#f6f7f9)}
+.clog-title{font-weight:700;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+.clog-n{background:var(--accent);color:#fff;border-radius:10px;padding:1px 8px;font-size:11px;font-weight:700}
+.clog-sum{display:flex;gap:10px;align-items:center;font-size:11px;color:var(--muted,#667);flex-wrap:wrap}
+.clog-sum>span:not(.bdg)+span:not(.bdg)::before{content:'·';margin-right:10px}
+.clog-last{margin-left:auto;font-size:11px;color:var(--muted,#667);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:42%}
+.clog-act{font-size:12px;font-weight:600;color:var(--accent)}
+.clog.on .clog-head{border-bottom:1px solid var(--border)}
+.clog-chips{display:flex;gap:6px;padding:10px 14px 0;flex-wrap:wrap}
+.clog-more{display:block;width:100%;padding:9px;border:0;border-top:1px solid var(--border);background:none;color:var(--accent);font:inherit;font-size:12px;font-weight:600;cursor:pointer}
+.clog-chip{font:inherit;font-size:12px;border:1px solid var(--border);background:#fff;border-radius:999px;padding:3px 10px;cursor:pointer}
+.clog-chip b{font-weight:600;color:var(--muted,#667);margin-left:2px}
+.clog-chip.on{background:var(--accent);border-color:var(--accent);color:#fff}.clog-chip.on b{color:#fff}
