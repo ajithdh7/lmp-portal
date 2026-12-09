@@ -460,3 +460,22 @@ describe('freight forwarder request for quotation', () => {
     expect((await agents.logistics.put(`/api/pos/${fob}/rfqs/${rfq.id}/quotes/${two}`).send({ quote_amount: 1 })).status).toBe(400);
   });
 });
+
+describe('dashboard overview', () => {
+  it('returns function bands, a pending queue and notifications, and honours the filters', async () => {
+    const all = (await agents.logistics.get('/api/overview?period=all')).body;
+    expect(all.filters.periods).toHaveProperty('month');
+    expect(all.import.pipeline.map((p: any) => p.stage)).toEqual(['Awaiting dispatch', 'In transit', 'Arrived', 'In clearance', 'Cleared']);
+    expect(all.vitals.pending).toBe(all.pending.length);
+    expect(all.pending.length).toBeGreaterThan(0);
+    expect(all.pending.every((p: any) => ['High', 'Medium', 'Low'].includes(p.priority) && p.link.startsWith('/'))).toBe(true);
+    expect(all.notifications).toHaveProperty('unread');
+    const prj = (await agents.logistics.get('/api/overview?period=all&project=NO-SUCH-PRJ')).body;
+    expect(prj.vitals.open_pos).toBe(0);
+    expect(prj.pending).toHaveLength(0);
+    const exp = (await agents.logistics.get('/api/overview?trade=export')).body;
+    expect(exp.import.show).toBe(false);
+    expect(exp.pending.every((p: any) => p.type === 'Export')).toBe(true);
+    expect((await agents.logistics.get('/api/overview?period=bogus')).status).toBe(400);
+  });
+});

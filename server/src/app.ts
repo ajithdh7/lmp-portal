@@ -11,6 +11,7 @@ import { activitiesRouter } from './routes/activities.js';
 import { authRouter } from './routes/auth.js';
 import { clearancesRouter } from './routes/clearances.js';
 import { dashboardRouter } from './routes/dashboard.js';
+import { overviewRouter } from './routes/overview.js';
 import { filesRouter } from './routes/files.js';
 import { followupRouter } from './routes/followup.js';
 import { notificationsRouter } from './routes/notifications.js';
@@ -40,6 +41,7 @@ export function createApp({ logRequests = true, webDir }: { logRequests?: boolea
   app.use('/api/supplier', supplierRouter); // public: supplier shipment notification links
   app.use('/api', requireAuth);
   app.use('/api/dashboard', dashboardRouter);
+  app.use('/api/overview', overviewRouter);
   app.use('/api/uploads', uploadsRouter);
   app.use('/api/pos', posRouter);
   app.use('/api/pos', followupRouter);
