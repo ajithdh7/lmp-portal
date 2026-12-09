@@ -164,6 +164,11 @@ followupRouter.post('/:id/supplier-links/:nid/review', lo, async (req, res) => {
     if (b.action === 'confirm') {
       const cons = n.consignment_id ? await one('SELECT * FROM po_consignments WHERE id=$1', [n.consignment_id], db) : null;
       await applyShipment(db, po, cons, { bl_awb: n.bl_awb, vessel: n.vessel, etd: n.etd, eta: n.eta, ship_date: n.ship_date });
+      // Supplier attachments become PO documents, so they sit with the rest of the shipping paperwork.
+      await db.query(
+        `INSERT INTO documents (po_id, doc_type, file_id)
+         SELECT $1, s.doc_type, s.file_id FROM supplier_notice_files s WHERE s.notice_id = $2
+           AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.file_id = s.file_id)`, [id, n.id]);
     }
     await audit(db, req.user!.id, b.action === 'confirm' ? 'confirm_supplier_notice' : 'request_supplier_correction', 'purchase_order', po.po_number, { note: b.note });
   });

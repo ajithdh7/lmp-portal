@@ -61,6 +61,10 @@ export async function loadPO(id: number) {
     `SELECT n.*, pc.seq AS consignment_seq, u.name AS reviewed_by_name FROM supplier_notifications n
      LEFT JOIN po_consignments pc ON pc.id = n.consignment_id LEFT JOIN users u ON u.id = n.reviewed_by
      WHERE n.po_id = $1 ORDER BY n.id DESC`, [id]);
+  const nfiles = await query(
+    `SELECT s.id, s.notice_id, s.doc_type, s.file_id, f.original_name, f.size_bytes, f.mime_type FROM supplier_notice_files s
+     JOIN files f ON f.id = s.file_id JOIN supplier_notifications n ON n.id = s.notice_id WHERE n.po_id = $1 ORDER BY s.id`, [id]);
+  for (const n of po.supplier_notices) n.files = nfiles.filter((f) => f.notice_id === n.id);
   po.documents = await query(
     `SELECT d.id, d.doc_type, d.created_at, f.id AS file_id, f.original_name FROM documents d JOIN files f ON f.id = d.file_id
      WHERE d.po_id = $1 ORDER BY d.created_at`,

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api } from '../api';
+import { api, fileUrl } from '../api';
 import { useAuth } from '../auth';
 import type { Booking, Forwarder, FollowupTarget, PO, SupplierNotice } from '../types';
 import { Alert, Badge, Field, fmtDate, Modal, useAction, useApi, useToast } from './ui';
@@ -60,7 +60,8 @@ export function ShipmentFollowup({ po, onChange }: { po: PO; onChange: (po: PO) 
             {fu.targets.length === 0 && <tr><td colSpan={5} className="empty">Add a consignment to start follow-up.</td></tr>}
             {fu.targets.map((t) => {
               const b = t.booking;
-              const n = t.notice;
+              // The full notice (with its files) comes from the PO's notice list.
+              const n = t.notice ? po.supplier_notices?.find((x) => x.id === t.notice!.id) ?? t.notice : null;
               const cons = po.consignments?.find((c) => c.id === t.consignment_id);
               const etd = cons ? cons.etd : po.etd;
               return (
@@ -77,7 +78,7 @@ export function ShipmentFollowup({ po, onChange }: { po: PO; onChange: (po: PO) 
                     {fu.workflow === 'supplier' && n && (
                       <>
                         {n.status === 'Submitted' || n.status === 'Confirmed'
-                          ? <><div><strong>BL/AWB {n.bl_awb}</strong> · {n.mode} · {n.vessel}</div><div className="muted">Shipped {fmtDate(n.ship_date)} · submitted {fmtDate(n.submitted_at)}</div></>
+                          ? <><div><strong>BL/AWB {n.bl_awb}</strong> · {n.mode} · {n.vessel}</div><div className="muted">Shipped {fmtDate(n.ship_date)} · submitted {fmtDate(n.submitted_at)}{n.files?.length ? ` · ${n.files.length} file${n.files.length === 1 ? '' : 's'}` : ''}</div></>
                           : <><div>{n.supplier_email || 'Link created'} · expires {fmtDate(n.expires_at)}</div>{n.status === 'Correction Requested' && <div className="muted">Asked: “{n.review_note}”</div>}</>}
                       </>
                     )}
@@ -250,6 +251,17 @@ function ReviewModal({ po, notice, onClose, onSaved }: { po: PO; notice: Supplie
     <Modal title={`Review supplier submission — ${po.po_number}${notice.consignment_seq ? ` · Consignment ${notice.consignment_seq}` : ''}`} onClose={onClose}>
       <div className="dg">{rows.map(([l, v]) => <div className="df" key={l}><div className="dl">{l}</div><div className="dv">{v || '—'}</div></div>)}</div>
       {notice.supplier_note && <Alert tone="a" icon="ti-message">Supplier note: {notice.supplier_note}</Alert>}
+      <div className="dl" style={{ marginBottom: 6 }}>Attachments from supplier</div>
+      {notice.files?.length ? (
+        <div style={{ marginBottom: 12 }}>
+          {notice.files.map((f) => (
+            <div className="row sp-file" key={f.id}>
+              <i className="ti ti-file-text" /><div style={{ flex: 1 }}><a href={fileUrl(f.file_id)} target="_blank" rel="noreferrer"><strong>{f.original_name}</strong></a> <span className="small muted">· {f.doc_type} · {(f.size_bytes / 1024 / 1024).toFixed(2)} MB</span></div>
+            </div>
+          ))}
+          <div className="small muted" style={{ marginTop: 4 }}>On confirm, these are added to the PO documents.</div>
+        </div>
+      ) : <div className="small muted" style={{ marginBottom: 12 }}>No files attached.</div>}
       <Field label="Note to supplier (needed for a correction)"><textarea className="fi" rows={2} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
       <div className="actions">
         <button className="btn btn-sm" onClick={onClose}>Close</button>

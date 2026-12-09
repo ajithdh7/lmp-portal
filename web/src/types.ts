@@ -44,6 +44,7 @@ export interface SupplierNotice {
   status: 'Awaiting Supplier' | 'Submitted' | 'Correction Requested' | 'Confirmed' | 'Revoked'; supplier_email: string; expires_at: string;
   ship_date: string | null; bl_awb: string; etd: string | null; eta: string | null; vessel: string; mode: string; supplier_note: string;
   submitted_at: string | null; review_note: string; reviewed_at: string | null; reviewed_by_name?: string | null; created_at: string;
+  files?: { id: number; doc_type: string; file_id: number; original_name: string; size_bytes: number; mime_type: string }[];
 }
 export interface Notification { id: number; title: string; body: string; link: string; created_at: string; read_at: string | null }
 export interface POConsignment {

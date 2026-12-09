@@ -289,6 +289,26 @@ describe('Incoterms shipment follow-up (FR-IMP-003..005)', () => {
     expect(v.body).toMatchObject({ po_number: 'PO-F-2', consignment_seq: 2, status: 'Awaiting Supplier' });
     expect(v.body.value).toBeUndefined();
     expect((await pub.post(`/api/supplier/${token}`).send({ ship_date: '2099-07-01', bl_awb: '', etd: '2099-07-02', eta: '2099-07-30', mode: 'Sea', vessel: 'X' })).status).toBe(400);
+    // Attachments: 5 MB per file, PDF/image/Word/Excel only, a document type is required.
+    const pdf = Buffer.from('%PDF-1.4 test bill of lading');
+    expect((await pub.post(`/api/supplier/${token}/files`).field('doc_type', 'Bill of Lading / AWB')
+      .attach('file', Buffer.alloc(5 * 1024 * 1024 + 1), { filename: 'big.pdf', contentType: 'application/pdf' })).status).toBe(413);
+    expect((await pub.post(`/api/supplier/${token}/files`).field('doc_type', 'Bill of Lading / AWB')
+      .attach('file', Buffer.from('MZ'), { filename: 'x.exe', contentType: 'application/x-msdownload' })).status).toBe(400);
+    expect((await pub.post(`/api/supplier/${token}/files`).field('doc_type', 'Selfie')
+      .attach('file', pdf, { filename: 'bl.pdf', contentType: 'application/pdf' })).status).toBe(400);
+    let up = await pub.post(`/api/supplier/${token}/files`).field('doc_type', 'Bill of Lading / AWB')
+      .attach('file', pdf, { filename: 'BL-HLCU.pdf', contentType: 'application/pdf' });
+    expect(up.status).toBe(201);
+    up = await pub.post(`/api/supplier/${token}/files`).field('doc_type', 'Packing List')
+      .attach('file', pdf, { filename: 'wrong.pdf', contentType: 'application/pdf' });
+    expect(up.body.files).toHaveLength(2);
+    up = await pub.delete(`/api/supplier/${token}/files/${up.body.files[1].id}`);
+    expect(up.body.files.map((f: any) => f.original_name)).toEqual(['BL-HLCU.pdf']);
+    // At exactly 5 MB a file is accepted.
+    up = await pub.post(`/api/supplier/${token}/files`).field('doc_type', 'Commercial Invoice')
+      .attach('file', Buffer.alloc(5 * 1024 * 1024), { filename: 'invoice.pdf', contentType: 'application/pdf' });
+    expect(up.status).toBe(201);
     const sub = { ship_date: '2099-07-01', bl_awb: 'HLCU-1234', etd: '2099-07-02', eta: '2099-07-30', mode: 'Sea', vessel: 'Hapag Express' };
     expect((await pub.post(`/api/supplier/${token}`).send(sub)).status).toBe(200);
     expect((await pub.post(`/api/supplier/${token}`).send(sub)).status).toBe(409);
@@ -308,6 +328,10 @@ describe('Incoterms shipment follow-up (FR-IMP-003..005)', () => {
     expect(r.status).toBe(200);
     expect(r.body.consignments[1]).toMatchObject({ bl_awb: 'HLCU-1234567', vessel: 'Hapag Express', etd: '2099-07-02', eta: '2099-07-30' });
     expect(r.body.consignments[0].bl_awb).toBe('');
+    expect(r.body.documents.map((d: any) => d.doc_type)).toEqual(expect.arrayContaining(['Bill of Lading / AWB', 'Commercial Invoice']));
+    expect(r.body.supplier_notices[0].files).toHaveLength(2);
+    // Closed link: no more changes to attachments.
+    expect((await pub.post(`/api/supplier/${token}/files`).field('doc_type', 'Other').attach('file', pdf, { filename: 'late.pdf', contentType: 'application/pdf' })).status).toBe(409);
     expect(r.body.followup.targets[1].state).toBe('supplier_confirmed');
     expect(r.body.followup.targets[0].state).toBe('awaiting_supplier_link');
     expect((await pub.post(`/api/supplier/${token}`).send(sub)).status).toBe(409);

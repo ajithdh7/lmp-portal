@@ -19,7 +19,7 @@ export function isAllowedMime(mime: string) {
   return ALLOWED.has(mime);
 }
 
-export async function saveFile(file: Express.Multer.File, userId: number, db: Db = pool) {
+export async function saveFile(file: Express.Multer.File, userId: number | null, db: Db = pool) {
   const key = `${new Date().toISOString().slice(0, 7)}/${crypto.randomUUID()}${path.extname(file.originalname).toLowerCase().slice(0, 10)}`;
   const full = path.join(config.storageDir, key);
   await fs.mkdir(path.dirname(full), { recursive: true });
