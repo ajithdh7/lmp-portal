@@ -4,6 +4,7 @@ import { createApp } from '../src/app.js';
 import { pool } from '../src/db.js';
 import { migrate } from '../src/migrate.js';
 import { seedBase } from '../src/seed.js';
+import { resetMailer } from '../src/mailer.js';
 
 const app = createApp({ logRequests: false });
 const agents: Record<string, ReturnType<typeof request.agent>> = {};
@@ -350,5 +351,50 @@ describe('Incoterms shipment follow-up (FR-IMP-003..005)', () => {
     r = await agents.logistics.post(`/api/pos/${ids['PO-F-3']}/supplier-links/${n.id}/revoke`);
     expect(r.body.supplier_notices[0].status).toBe('Revoked');
     expect((await request(app).get(`/api/supplier/${n.token}`)).status).toBe(404);
+  });
+});
+
+describe('sending booking requests and supplier links', () => {
+  it('prepares in Outlook without mail setup, sends by email once set up, and logs both on the PO', async () => {
+    const list = (await agents.logistics.get('/api/pos?q=PO-F-')).body;
+    const fob = list.find((p: any) => p.po_number === 'PO-F-1');
+    // PO-F-1's booking was confirmed earlier; cancel it and make a new request.
+    let po = (await agents.logistics.get(`/api/pos/${fob.id}`)).body;
+    await agents.logistics.post(`/api/pos/${fob.id}/bookings/${po.bookings[0].id}/cancel`);
+    const ff = (await agents.admin.get('/api/settings/forwarders')).body[0];
+    po = (await agents.logistics.post(`/api/pos/${fob.id}/bookings`).send({ forwarder_id: ff.id, mode: 'Air', origin: 'Nordborg', destination: 'DXB', cargo_details: '2 pallets' })).body;
+    const bid = po.bookings.find((b: any) => b.status === 'Requested').id;
+    const url = `/api/pos/${fob.id}/bookings/${bid}/message`;
+
+    delete process.env.MAIL_TRANSPORT; resetMailer();
+    let m = await agents.logistics.get(url);
+    expect(m.body).toMatchObject({ to: 'ops@creek.example', can_send: false });
+    expect(m.body.subject).toContain('Freight booking request: PO-F-1');
+    expect(m.body.body).toContain('Cargo details: 2 pallets');
+    expect((await agents.finance.get(url)).status).toBe(403);
+    expect((await agents.logistics.post(url).send({ method: 'lmp_email' })).status).toBe(400);
+    po = (await agents.logistics.post(url).send({ method: 'outlook' })).body;
+    expect(po.bookings.find((b: any) => b.id === bid).last_message).toMatchObject({ method: 'outlook', status: 'prepared' });
+
+    process.env.MAIL_TRANSPORT = 'json'; resetMailer();
+    expect((await agents.logistics.get(url)).body.can_send).toBe(true);
+    expect((await agents.logistics.post(url).send({ method: 'lmp_email', to: 'not-an-email' })).status).toBe(400);
+    po = (await agents.logistics.post(url).send({ method: 'lmp_email' })).body;
+    expect(po.messages[0]).toMatchObject({ kind: 'booking_request', method: 'lmp_email', status: 'sent', to_addr: 'ops@creek.example', cc_addr: 'logistics@test.local' });
+    expect(po.messages).toHaveLength(2);
+
+    // Supplier link email carries the public link.
+    const ddp = list.find((p: any) => p.po_number === 'PO-F-3');
+    po = (await agents.logistics.post(`/api/pos/${ddp.id}/supplier-links`).send({ supplier_email: 'ship@noterm.example' })).body;
+    const n = po.supplier_notices.find((x: any) => x.status === 'Awaiting Supplier');
+    const surl = `/api/pos/${ddp.id}/supplier-links/${n.id}/message`;
+    m = await agents.logistics.get(surl).set('Origin', 'https://uat.example');
+    expect(m.body.body).toContain(`https://uat.example/supplier/${n.token}`);
+    po = (await agents.logistics.post(surl).set('Origin', 'https://uat.example').send({ method: 'lmp_email' })).body;
+    expect(po.supplier_notices.find((x: any) => x.id === n.id).last_message.status).toBe('sent');
+    // A confirmed booking cannot be re-sent.
+    await agents.logistics.post(`/api/pos/${fob.id}/bookings/${bid}/confirm`).send({ booking_ref: 'B2', vessel: 'EK1', etd: '2099-07-25', eta: '2099-07-26' });
+    expect((await agents.logistics.get(url)).status).toBe(400);
+    delete process.env.MAIL_TRANSPORT; resetMailer();
   });
 });

@@ -37,6 +37,16 @@ the demo data and starts the app; open the **LMP Portal** port (5173) from the P
 Each time the codespace opens, `start.sh` pulls the latest `main` first (only when you are on a clean `main`), so UAT always
 runs the newest version; database migrations then apply on start. Set `LMP_AUTO_PULL=0` to turn this off.
 
+## Email (booking requests and supplier links)
+
+Booking requests to forwarders and supplier notification links can be sent two ways from the PO page:
+
+- **Open in Outlook** always works: it opens the prepared message in the user's own mail app and LMP logs it as *prepared*
+  (LMP cannot see whether it was actually sent).
+- **Send from LMP** sends the email directly and logs it as *sent*, with the full text, on the PO's communication log.
+  It turns on when `SMTP_HOST` is set (see `.env.example`). For Microsoft 365 use `smtp.office365.com`, port 587, and a
+  mailbox with SMTP AUTH enabled. Set `PUBLIC_URL` so supplier links in emails point to the right address.
+
 ## Local development
 
 Needs Node 22+ and a PostgreSQL 16 database.

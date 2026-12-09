@@ -65,6 +65,11 @@ export async function loadPO(id: number) {
     `SELECT s.id, s.notice_id, s.doc_type, s.file_id, f.original_name, f.size_bytes, f.mime_type FROM supplier_notice_files s
      JOIN files f ON f.id = s.file_id JOIN supplier_notifications n ON n.id = s.notice_id WHERE n.po_id = $1 ORDER BY s.id`, [id]);
   for (const n of po.supplier_notices) n.files = nfiles.filter((f) => f.notice_id === n.id);
+  po.messages = await query(
+    `SELECT m.*, u.name AS sent_by_name FROM outbound_messages m LEFT JOIN users u ON u.id = m.sent_by WHERE m.po_id = $1 ORDER BY m.created_at DESC, m.id DESC`, [id]);
+  const last = (key: 'booking_id' | 'notice_id', ref: number) => po.messages.find((m: any) => m[key] === ref && m.status !== 'failed') ?? null;
+  for (const b of po.bookings) b.last_message = last('booking_id', b.id);
+  for (const n of po.supplier_notices) n.last_message = last('notice_id', n.id);
   po.documents = await query(
     `SELECT d.id, d.doc_type, d.created_at, f.id AS file_id, f.original_name FROM documents d JOIN files f ON f.id = d.file_id
      WHERE d.po_id = $1 ORDER BY d.created_at`,

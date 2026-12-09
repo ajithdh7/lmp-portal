@@ -166,3 +166,8 @@ td.num,th.num{text-align:right}
 .sp-file{padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius);margin-bottom:6px;font-size:12px;background:var(--surface1)}
 .sp-file>i{font-size:16px;color:var(--accent)}
 label.btn.disabled{opacity:.55;pointer-events:none}
+.msg-body{white-space:pre-wrap;font-family:inherit;font-size:12px;background:var(--surface1);border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px;margin:0;max-height:260px;overflow:auto}
+.sent-none,.sent-ok,.sent-prep{display:inline-flex;gap:4px;align-items:center;font-size:11px;margin-top:3px}
+.sent-none{color:var(--danger)}
+.sent-ok{color:var(--success)}
+.sent-prep{color:var(--warning)}

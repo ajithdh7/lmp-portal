@@ -15,7 +15,7 @@ export interface PO {
   days_outstanding: number; consignment_count: number; arrived_count: number;
   bl_awb: string; vessel: string; etd: string | null; ship_date: string | null;
   logistics_officer_id: number | null; logistics_officer_name: string | null;
-  followup?: Followup; bookings?: Booking[]; supplier_notices?: SupplierNotice[];
+  followup?: Followup; bookings?: Booking[]; supplier_notices?: SupplierNotice[]; messages?: OutboundMessage[];
   consignments?: POConsignment[]; clearances?: POClearance[]; documents?: Doc[];
 }
 
@@ -37,7 +37,7 @@ export interface Booking {
   id: number; po_id: number; consignment_id: number | null; consignment_seq?: number | null; forwarder_id: number; forwarder_name: string; forwarder_email?: string;
   status: 'Requested' | 'Confirmed' | 'Cancelled'; mode: 'Sea' | 'Air' | 'Road'; origin: string; destination: string; cargo_ready_date: string | null;
   cargo_details: string; booking_ref: string; vessel: string; etd: string | null; eta: string | null; requested_at: string; requested_by_name?: string;
-  confirmed_at: string | null;
+  confirmed_at: string | null; last_message?: OutboundMessage | null;
 }
 export interface SupplierNotice {
   id: number; po_id: number; consignment_id: number | null; consignment_seq?: number | null; token: string;
@@ -45,6 +45,12 @@ export interface SupplierNotice {
   ship_date: string | null; bl_awb: string; etd: string | null; eta: string | null; vessel: string; mode: string; supplier_note: string;
   submitted_at: string | null; review_note: string; reviewed_at: string | null; reviewed_by_name?: string | null; created_at: string;
   files?: { id: number; doc_type: string; file_id: number; original_name: string; size_bytes: number; mime_type: string }[];
+  last_message?: OutboundMessage | null;
+}
+export interface OutboundMessage {
+  id: number; booking_id: number | null; notice_id: number | null; kind: 'booking_request' | 'supplier_link'; method: 'lmp_email' | 'outlook';
+  status: 'sent' | 'failed' | 'prepared'; to_addr: string; cc_addr: string; subject: string; body: string; error: string;
+  sent_by_name: string | null; created_at: string;
 }
 export interface Notification { id: number; title: string; body: string; link: string; created_at: string; read_at: string | null }
 export interface POConsignment {

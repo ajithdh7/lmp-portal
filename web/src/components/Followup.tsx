@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { api, fileUrl } from '../api';
 import { useAuth } from '../auth';
 import type { Booking, Forwarder, FollowupTarget, PO, SupplierNotice } from '../types';
+import { CommunicationLog, SendMessageModal, SentStatus } from './SendMessage';
 import { Alert, Badge, Field, fmtDate, Modal, useAction, useApi, useToast } from './ui';
 
 const supplierUrl = (token: string) => `${window.location.origin}/supplier/${token}`;
@@ -19,6 +20,9 @@ export function ShipmentFollowup({ po, onChange }: { po: PO; onChange: (po: PO) 
   const [confirm, setConfirm] = useState<Booking | null>(null);
   const [link, setLink] = useState<FollowupTarget | null>(null);
   const [review, setReview] = useState<SupplierNotice | null>(null);
+  const [send, setSend] = useState<{ kind: 'bookings' | 'supplier-links'; refId: number; title: string } | null>(null);
+  const sendBooking = (b: Booking) => setSend({ kind: 'bookings', refId: b.id, title: `Send booking request to ${b.forwarder_name}` });
+  const sendLink = (n: SupplierNotice) => setSend({ kind: 'supplier-links', refId: n.id, title: `Email shipment notification link to ${po.vendor}` });
   const officers = useApi<{ id: number; name: string; role: string }[]>(editable ? '/settings/users/officers' : null);
 
   const act = async (fn: () => Promise<PO>, msg: string) => {
@@ -59,27 +63,28 @@ export function ShipmentFollowup({ po, onChange }: { po: PO; onChange: (po: PO) 
           <tbody>
             {fu.targets.length === 0 && <tr><td colSpan={5} className="empty">Add a consignment to start follow-up.</td></tr>}
             {fu.targets.map((t) => {
-              const b = t.booking;
+              const b = t.booking ? po.bookings?.find((x) => x.id === t.booking!.id) ?? t.booking : null;
               // The full notice (with its files) comes from the PO's notice list.
               const n = t.notice ? po.supplier_notices?.find((x) => x.id === t.notice!.id) ?? t.notice : null;
               const cons = po.consignments?.find((c) => c.id === t.consignment_id);
               const etd = cons ? cons.etd : po.etd;
               return (
                 <tr key={t.consignment_id ?? 0}>
-                  <td style={{ fontWeight: 600 }}>{targetName(t)}</td>
+                  <td style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{targetName(t)}</td>
                   <td><Badge c={t.tone}>{t.label}</Badge>{t.prefiling && <> <Badge c="bw" icon="ti-alarm">Pre-file</Badge></>}</td>
                   <td className="small">
                     {fu.workflow === 'booking' && b && (
                       <>
                         <div><strong>{b.forwarder_name}</strong> · {b.mode} · {b.origin} → {b.destination}</div>
                         <div className="muted">{b.status === 'Confirmed' ? `Ref ${b.booking_ref} · ${b.vessel}` : `Requested ${fmtDate(b.requested_at)} · cargo ready ${fmtDate(b.cargo_ready_date)}`}</div>
+                        {b.status === 'Requested' && <SentStatus m={b.last_message} />}
                       </>
                     )}
                     {fu.workflow === 'supplier' && n && (
                       <>
                         {n.status === 'Submitted' || n.status === 'Confirmed'
                           ? <><div><strong>BL/AWB {n.bl_awb}</strong> · {n.mode} · {n.vessel}</div><div className="muted">Shipped {fmtDate(n.ship_date)} · submitted {fmtDate(n.submitted_at)}{n.files?.length ? ` · ${n.files.length} file${n.files.length === 1 ? '' : 's'}` : ''}</div></>
-                          : <><div>{n.supplier_email || 'Link created'} · expires {fmtDate(n.expires_at)}</div>{n.status === 'Correction Requested' && <div className="muted">Asked: “{n.review_note}”</div>}</>}
+                          : <><div>{n.supplier_email || 'Link created'} · expires {fmtDate(n.expires_at)}</div>{n.status === 'Correction Requested' && <div className="muted">Asked: “{n.review_note}”</div>}<SentStatus m={n.last_message} /></>}
                       </>
                     )}
                     {!b && !n && <span className="muted">—</span>}
@@ -89,12 +94,16 @@ export function ShipmentFollowup({ po, onChange }: { po: PO; onChange: (po: PO) 
                     {editable && t.state !== 'arrived' && rule && (
                       <div className="row" style={{ justifyContent: 'flex-end' }}>
                         {fu.workflow === 'booking' && !b && <button className="btn btn-p btn-sm" onClick={() => setBooking(t)}><i className="ti ti-truck-delivery" />Book forwarder</button>}
+                        {fu.workflow === 'booking' && b?.status === 'Requested' && <button className={`btn btn-sm ${b.last_message ? '' : 'btn-p'}`} onClick={() => sendBooking(b)}><i className="ti ti-send" />{b.last_message ? 'Send again' : 'Send to forwarder'}</button>}
                         {fu.workflow === 'booking' && b?.status === 'Requested' && <button className="btn btn-s btn-sm" onClick={() => setConfirm(b)}><i className="ti ti-check" />Log confirmation</button>}
                         {fu.workflow === 'booking' && b && <button className="btn btn-sm" disabled={busy} onClick={() => act(() => api.post<PO>(`/pos/${po.id}/bookings/${b.id}/cancel`), 'Booking cancelled')}>Cancel</button>}
                         {fu.workflow === 'supplier' && !n && (
                           <button className="btn btn-p btn-sm" onClick={() => setLink(t)}><i className="ti ti-link" />Create supplier link</button>
                         )}
-                        {fu.workflow === 'supplier' && n && (n.status === 'Awaiting Supplier' || n.status === 'Correction Requested') && <CopyLink token={n.token} />}
+                        {fu.workflow === 'supplier' && n && (n.status === 'Awaiting Supplier' || n.status === 'Correction Requested') && <>
+                          <button className={`btn btn-sm ${n.last_message ? '' : 'btn-p'}`} onClick={() => sendLink(n)}><i className="ti ti-send" />{n.last_message ? 'Email again' : 'Email supplier'}</button>
+                          <CopyLink token={n.token} />
+                        </>}
                         {fu.workflow === 'supplier' && n?.status === 'Submitted' && <button className="btn btn-p btn-sm" onClick={() => setReview(n)}><i className="ti ti-clipboard-check" />Review</button>}
                         {fu.workflow === 'supplier' && n && ['Awaiting Supplier', 'Correction Requested', 'Submitted'].includes(n.status) && (
                           <button className="btn btn-sm" disabled={busy} onClick={() => act(() => api.post<PO>(`/pos/${po.id}/supplier-links/${n.id}/revoke`), 'Supplier link withdrawn')}>Revoke</button>
@@ -108,6 +117,8 @@ export function ShipmentFollowup({ po, onChange }: { po: PO; onChange: (po: PO) 
           </tbody>
         </table>
       </div>
+
+      <CommunicationLog messages={po.messages ?? []} />
 
       {details && (
         <Modal title="Incoterm and Logistics Officer" onClose={() => setDetails(null)}>
@@ -133,9 +144,15 @@ export function ShipmentFollowup({ po, onChange }: { po: PO; onChange: (po: PO) 
           </div>
         </Modal>
       )}
-      {booking && <BookingModal po={po} target={booking} onClose={() => setBooking(null)} onSaved={(r) => { onChange(r); setBooking(null); }} />}
+      {booking && <BookingModal po={po} target={booking} onClose={() => setBooking(null)} onSaved={(r) => {
+        onChange(r); setBooking(null);
+        // Straight on to sending the request, so it is not forgotten.
+        const nb = r.bookings?.find((x) => x.status === 'Requested' && x.consignment_id === booking.consignment_id);
+        if (nb) sendBooking(nb);
+      }} />}
       {confirm && <ConfirmBookingModal po={po} booking={confirm} onClose={() => setConfirm(null)} onSaved={(r) => { onChange(r); setConfirm(null); }} />}
-      {link && <LinkModal po={po} target={link} onClose={() => setLink(null)} onSaved={onChange} />}
+      {link && <LinkModal po={po} target={link} onClose={() => setLink(null)} onSaved={onChange} onEmail={(n) => { setLink(null); sendLink(n); }} />}
+      {send && <SendMessageModal po={po} kind={send.kind} refId={send.refId} title={send.title} onClose={() => setSend(null)} onSaved={onChange} />}
       {review && <ReviewModal po={po} notice={review} onClose={() => setReview(null)} onSaved={(r) => { onChange(r); setReview(null); }} />}
     </>
   );
@@ -177,7 +194,7 @@ function BookingModal({ po, target, onClose, onSaved }: { po: PO; target: Follow
         <Field label="Cargo ready date"><input className="fi" type="date" value={f.cargo_ready_date} onChange={(e) => setF({ ...f, cargo_ready_date: e.target.value })} /></Field>
         <Field label="Cargo details"><input className="fi" value={f.cargo_details} placeholder="Packages, weight, dimensions" onChange={(e) => setF({ ...f, cargo_details: e.target.value })} /></Field>
       </div>
-      <div className="actions"><button className="btn btn-sm" onClick={onClose}>Cancel</button><button className="btn btn-p btn-sm" disabled={busy || active.length === 0} onClick={save}>Create booking request</button></div>
+      <div className="actions"><button className="btn btn-sm" onClick={onClose}>Cancel</button><button className="btn btn-p btn-sm" disabled={busy || active.length === 0} onClick={save}>Create and continue to send</button></div>
     </Modal>
   );
 }
@@ -203,7 +220,7 @@ function ConfirmBookingModal({ po, booking, onClose, onSaved }: { po: PO; bookin
   );
 }
 
-function LinkModal({ po, target, onClose, onSaved }: { po: PO; target: FollowupTarget; onClose: () => void; onSaved: (po: PO) => void }) {
+function LinkModal({ po, target, onClose, onSaved, onEmail }: { po: PO; target: FollowupTarget; onClose: () => void; onSaved: (po: PO) => void; onEmail: (n: SupplierNotice) => void }) {
   const [f, setF] = useState({ supplier_email: '', days_valid: 14 });
   const [created, setCreated] = useState<SupplierNotice | null>(null);
   const { busy, run } = useAction();
@@ -225,10 +242,10 @@ function LinkModal({ po, target, onClose, onSaved }: { po: PO; target: FollowupT
         </>
       ) : (
         <>
-          <Alert tone="s" icon="ti-circle-check">Link ready. Send it to {created.supplier_email || 'the supplier'}. You'll get a notification here when they submit.</Alert>
+          <Alert tone="s" icon="ti-circle-check">Link ready. Email it to {created.supplier_email || 'the supplier'} next. You'll get a notification here when they submit.</Alert>
           <div className="row"><input className="fi" readOnly value={supplierUrl(created.token)} onFocus={(e) => e.target.select()} />
             <button className="btn btn-p btn-sm" onClick={async () => { await navigator.clipboard?.writeText(supplierUrl(created.token)).catch(() => {}); toast('✓ Supplier link copied'); }}><i className="ti ti-copy" />Copy</button></div>
-          <div className="actions"><button className="btn btn-sm" onClick={onClose}>Done</button></div>
+          <div className="actions"><button className="btn btn-sm" onClick={onClose}>Later</button><button className="btn btn-p btn-sm" onClick={() => onEmail(created)}><i className="ti ti-send" />Email to supplier</button></div>
         </>
       )}
     </Modal>
