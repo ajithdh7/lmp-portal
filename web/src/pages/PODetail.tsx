@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { Documents } from '../components/Documents';
+import { ShipmentFollowup } from '../components/Followup';
 import { aed, Alert, Badge, Field, fmtDate, Loading, Modal, Progress, ShipBadge, StatusBadge, useAction, useApi, usePage, pct } from '../components/ui';
 import type { PO, POConsignment } from '../types';
 import { Link } from 'react-router';
@@ -17,6 +18,7 @@ export function PODetail() {
   const { busy, run } = useAction();
   const [consModal, setConsModal] = useState<Partial<POConsignment> | null>(null);
   const [shipStatus, setShipStatus] = useState<string | null>(null);
+  const [shipEdit, setShipEdit] = useState<{ bl_awb: string; vessel: string; etd: string; eta: string; ship_date: string } | null>(null);
 
   const anyArrived = !!po?.consignments?.some((c) => c.arrived);
   const readyCons = po?.is_partial ? (po.consignments ?? []).filter((c) => c.arrived && !c.clearance_id) : [];
@@ -62,7 +64,8 @@ export function PODetail() {
 
   const saveCons = async () => {
     if (!consModal) return;
-    const body = { bl_awb: consModal.bl_awb ?? '', vessel: consModal.vessel ?? '', qty_pct: consModal.qty_pct ?? null, eta: consModal.eta || null, weight: consModal.weight ?? '' };
+    const body = { bl_awb: consModal.bl_awb ?? '', vessel: consModal.vessel ?? '', qty_pct: consModal.qty_pct ?? null, eta: consModal.eta || null, weight: consModal.weight ?? '',
+      etd: consModal.etd || null, ship_date: consModal.ship_date || null };
     const r = await run(
       () => (consModal.id ? api.patch<PO>(`/pos/${id}/consignments/${consModal.id}`, body) : api.post<PO>(`/pos/${id}/consignments`, body)),
       consModal.id ? '✓ Consignment updated' : '✓ Consignment added',
@@ -101,6 +104,8 @@ export function PODetail() {
         <div className="df"><div className="dl">Clearance {po.is_partial ? 'refs' : 'ref'}</div><div className="dv">{po.clearances?.length ? po.clearances.map((c) => c.ref).join(', ') : '—'}</div></div>
       </div>
 
+      {po.followup && <ShipmentFollowup po={po} onChange={setData} />}
+
       {po.is_partial ? (
         <>
           <div className="section-title"><i className="ti ti-git-branch" /> Partial shipment — {arrived}/{cons.length} consignments arrived</div>
@@ -121,7 +126,7 @@ export function PODetail() {
                 </div>
                 <div className="seg-meta">
                   <span><strong>BL/AWB:</strong> {c.bl_awb || '—'}</span><span><strong>Vessel:</strong> {c.vessel || '—'}</span>
-                  <span><strong>ETA:</strong> {fmtDate(c.eta)}</span><span><strong>Weight:</strong> {c.weight || '—'}</span>
+                  <span><strong>ETD:</strong> {fmtDate(c.etd)}</span><span><strong>ETA:</strong> {fmtDate(c.eta)}</span><span><strong>Weight:</strong> {c.weight || '—'}</span>
                 </div>
               </div>
               <div className="row">
@@ -140,6 +145,10 @@ export function PODetail() {
       ) : (
         <>
           <div className="section-title">Shipment details</div>
+          <div className="seg-meta" style={{ marginBottom: 10 }}>
+            <span><strong>BL/AWB:</strong> {po.bl_awb || '—'}</span><span><strong>Vessel / flight:</strong> {po.vessel || '—'}</span>
+            <span><strong>Shipped:</strong> {fmtDate(po.ship_date)}</span><span><strong>ETD:</strong> {fmtDate(po.etd)}</span><span><strong>ETA:</strong> {fmtDate(po.eta)}</span>
+          </div>
           <div className="row" style={{ marginBottom: 14 }}>
             <ShipBadge s={po.ship_status} />
             {editable && (
@@ -151,6 +160,7 @@ export function PODetail() {
                   onClick={async () => { const r = await run(() => api.patch<PO>(`/pos/${id}/shipment`, { ship_status: shipStatus }), '✓ Shipment status updated'); if (r) { setData(r); setShipStatus(null); } }}>
                   Update status
                 </button>
+                <button className="btn btn-sm" onClick={() => setShipEdit({ bl_awb: po.bl_awb, vessel: po.vessel, etd: po.etd ?? '', eta: po.eta ?? '', ship_date: po.ship_date ?? '' })}><i className="ti ti-pencil" />Edit details</button>
                 <button className="btn btn-sm" disabled={busy} onClick={async () => { const r = await run(() => api.post<PO>(`/pos/${id}/split`), 'Converted to partial shipment'); if (r) setData(r); }}>
                   <i className="ti ti-git-branch" />Split to partial
                 </button>
@@ -192,13 +202,34 @@ export function PODetail() {
       <div className="section-title">Documents</div>
       <Documents<PO> owner={`/pos/${id}`} required={IMPORT_DOCS} docs={po.documents ?? []} canUpload={can('documents:upload')} onChange={setData} />
 
+      {shipEdit && (
+        <Modal title="Edit shipment details" onClose={() => setShipEdit(null)}>
+          <div className="fg2">
+            <Field label="BL / AWB"><input className="fi" value={shipEdit.bl_awb} onChange={(e) => setShipEdit({ ...shipEdit, bl_awb: e.target.value })} /></Field>
+            <Field label="Vessel / flight"><input className="fi" value={shipEdit.vessel} onChange={(e) => setShipEdit({ ...shipEdit, vessel: e.target.value })} /></Field>
+            <Field label="Shipping date"><input className="fi" type="date" value={shipEdit.ship_date} onChange={(e) => setShipEdit({ ...shipEdit, ship_date: e.target.value })} /></Field>
+            <Field label="ETD"><input className="fi" type="date" value={shipEdit.etd} onChange={(e) => setShipEdit({ ...shipEdit, etd: e.target.value })} /></Field>
+            <Field label="ETA"><input className="fi" type="date" value={shipEdit.eta} onChange={(e) => setShipEdit({ ...shipEdit, eta: e.target.value })} /></Field>
+          </div>
+          <div className="actions">
+            <button className="btn btn-sm" onClick={() => setShipEdit(null)}>Cancel</button>
+            <button className="btn btn-p btn-sm" disabled={busy} onClick={async () => {
+              const r = await run(() => api.patch<PO>(`/pos/${id}/shipment`, { bl_awb: shipEdit.bl_awb, vessel: shipEdit.vessel, etd: shipEdit.etd || null, eta: shipEdit.eta || null, ship_date: shipEdit.ship_date || null }), '✓ Shipment details saved');
+              if (r) { setData(r); setShipEdit(null); }
+            }}>Save</button>
+          </div>
+        </Modal>
+      )}
+
       {consModal && (
         <Modal title={consModal.id ? `Edit consignment ${consModal.seq}` : 'Add consignment'} onClose={() => setConsModal(null)}>
           <div className="fg2">
             <Field label="BL / AWB"><input className="fi" value={consModal.bl_awb ?? ''} onChange={(e) => setConsModal({ ...consModal, bl_awb: e.target.value })} /></Field>
             <Field label="Vessel / flight"><input className="fi" value={consModal.vessel ?? ''} onChange={(e) => setConsModal({ ...consModal, vessel: e.target.value })} /></Field>
             <Field label="Share of order (%)"><input className="fi" type="number" min={0} max={100} value={consModal.qty_pct ?? ''} onChange={(e) => setConsModal({ ...consModal, qty_pct: e.target.value === '' ? null : Number(e.target.value) })} /></Field>
+            <Field label="ETD"><input className="fi" type="date" value={consModal.etd ?? ''} onChange={(e) => setConsModal({ ...consModal, etd: e.target.value })} /></Field>
             <Field label="ETA"><input className="fi" type="date" value={consModal.eta ?? ''} onChange={(e) => setConsModal({ ...consModal, eta: e.target.value })} /></Field>
+            <Field label="Shipping date"><input className="fi" type="date" value={consModal.ship_date ?? ''} onChange={(e) => setConsModal({ ...consModal, ship_date: e.target.value })} /></Field>
             <Field label="Weight"><input className="fi" value={consModal.weight ?? ''} placeholder="e.g. 4,200 kg" onChange={(e) => setConsModal({ ...consModal, weight: e.target.value })} /></Field>
           </div>
           <div className="actions">

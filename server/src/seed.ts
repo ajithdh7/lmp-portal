@@ -108,6 +108,41 @@ export async function seedDemo(log = console.log) {
     const p4 = await po('PO-2025-0901', 'ABB Ltd', 'DAP', 56000, 48, -12, 'PRJ-03', 'Arrived', false);
     void p2;
 
+    // Incoterm follow-up demo: approved forwarders, an assigned Logistics Officer, a booking and supplier notices.
+    const logistics = (await one(`SELECT id FROM users WHERE email='glorian@fabtech.ae'`, [], db))!.id;
+    await db.query('UPDATE purchase_orders SET logistics_officer_id = $1', [logistics]);
+    const ff: number[] = [];
+    for (const [name, contact, email, phone, modes] of [
+      ['Creek Freight Services', 'Ravi Menon', 'bookings@creekfreight.example', '+971 4 555 0101', 'Sea, Air'],
+      ['Falcon Air & Sea Logistics', 'Sara Haddad', 'ops@falconairsea.example', '+971 6 555 0102', 'Sea, Air, Road'],
+      ['Jebel Cargo Partners', 'Omar Khan', 'desk@jebelcargo.example', '+971 4 555 0103', 'Sea, Road'],
+    ]) {
+      ff.push((await one('INSERT INTO freight_forwarders (name, contact_name, email, phone, modes) VALUES ($1,$2,$3,$4,$5) RETURNING id', [name, contact, email, phone, modes], db))!.id);
+    }
+    const consId = async (poId: number, seq: number) => (await one('SELECT id FROM po_consignments WHERE po_id=$1 AND seq=$2', [poId, seq], db))!.id;
+    // EXW, Schneider: consignment 2 booked and confirmed (ETA in 2 days, so pre-filing alert); consignment 3 still to arrange.
+    await db.query(`UPDATE po_consignments SET eta=$1, etd=$2 WHERE po_id=$3 AND seq=2`, [daysFromNow(2), daysFromNow(-3), p3]);
+    await db.query(
+      `INSERT INTO freight_bookings (po_id, consignment_id, forwarder_id, status, mode, origin, destination, cargo_ready_date, cargo_details,
+         booking_ref, vessel, etd, eta, requested_by, confirmed_by, confirmed_at)
+       VALUES ($1,$2,$3,'Confirmed','Air','Frankfurt (FRA)','Dubai (DXB)',$4,'2 pallets switchgear, 980 kg','FAS-AIR-22817','DHL Air',$5,$6,$7,$7,now())`,
+      [p3, await consId(p3, 2), ff[1], daysFromNow(-5), daysFromNow(-3), daysFromNow(2), logistics],
+    );
+    // CIF, Siemens: supplier submitted details for consignment 2, waiting for review.
+    await db.query(
+      `INSERT INTO supplier_notifications (po_id, consignment_id, token, status, supplier_email, expires_at, ship_date, bl_awb, etd, eta, vessel, mode, submitted_at, created_by)
+       VALUES ($1,$2,$3,'Submitted','logistics@siemens.example', now() + interval '14 days',$4,'MSCA-789242','2026-12-01',$5,'MSC Bellini','Sea', now() - interval '2 hours',$6)`,
+      [p1, await consId(p1, 2), 'demo-siemens-c2-' + Math.random().toString(36).slice(2, 12), daysFromNow(-8), daysFromNow(10), logistics],
+    );
+    await db.query(`INSERT INTO notifications (user_id, title, body, link) VALUES ($1,$2,$3,$4)`, [
+      logistics, 'Supplier shipment notice: PO-2025-1041 consignment 2',
+      `Siemens AG submitted BL/AWB MSCA-789242, MSC Bellini, ETA ${daysFromNow(10)}. Review and confirm.`, `/pos/${p1}`,
+    ]);
+    // FOB, new PO still pending: freight to arrange. CFR, new PO: awaiting supplier notification.
+    await po('PO-2025-1063', 'Danfoss A/S', 'FOB', 64300, 6, 24, 'PRJ-11', 'Pending', false);
+    await po('PO-2025-1070', 'Hitachi Energy', 'CFR', 98200, 4, 30, 'PRJ-07', 'Pending', false);
+    await db.query('UPDATE purchase_orders SET logistics_officer_id = $1 WHERE logistics_officer_id IS NULL', [logistics]);
+
     const openClearance = async (poId: number, consignmentSeq?: number) => {
       const consId = consignmentSeq
         ? (await one('SELECT id FROM po_consignments WHERE po_id = $1 AND seq = $2', [poId, consignmentSeq], db))!.id

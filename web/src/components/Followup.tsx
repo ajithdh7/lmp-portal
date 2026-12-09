@@ -1,0 +1,261 @@
+import { useState } from 'react';
+import { api } from '../api';
+import { useAuth } from '../auth';
+import type { Booking, Forwarder, FollowupTarget, PO, SupplierNotice } from '../types';
+import { Alert, Badge, Field, fmtDate, Modal, useAction, useApi, useToast } from './ui';
+
+const supplierUrl = (token: string) => `${window.location.origin}/supplier/${token}`;
+const targetName = (t: { seq: number | null }) => (t.seq ? `Consignment ${t.seq}` : 'Whole PO');
+
+/** FR-IMP-003/004/005: Incoterm responsibility and the Logistics Officer's follow-up for each shipment of the PO. */
+export function ShipmentFollowup({ po, onChange }: { po: PO; onChange: (po: PO) => void }) {
+  const { can } = useAuth();
+  const editable = can('shipment:update');
+  const fu = po.followup!;
+  const rule = fu.rule;
+  const { busy, run } = useAction();
+  const [details, setDetails] = useState<{ incoterms: string; logistics_officer_id: number | null } | null>(null);
+  const [booking, setBooking] = useState<FollowupTarget | null>(null);
+  const [confirm, setConfirm] = useState<Booking | null>(null);
+  const [link, setLink] = useState<FollowupTarget | null>(null);
+  const [review, setReview] = useState<SupplierNotice | null>(null);
+  const officers = useApi<{ id: number; name: string; role: string }[]>(editable ? '/settings/users/officers' : null);
+
+  const act = async (fn: () => Promise<PO>, msg: string) => {
+    const r = await run(fn, msg);
+    if (r) onChange(r);
+    return r;
+  };
+  const prefile = fu.targets.filter((t) => t.prefiling);
+
+  return (
+    <>
+      <div className="section-title"><i className="ti ti-route" /> Shipment follow-up — Incoterm routing</div>
+      {prefile.map((t) => (
+        <Alert key={`pf-${t.consignment_id}`} tone="w" icon="ti-alarm">
+          <strong>Customs pre-filing:</strong> {targetName(t)} arrives {t.days_to_eta === 0 ? 'today' : `in ${t.days_to_eta} day${t.days_to_eta === 1 ? '' : 's'}`} ({fmtDate(t.eta)}). Prepare the BOE pre-filing and documents now.
+        </Alert>
+      ))}
+      <div className="card fu-rule">
+        <div className="fu-grid">
+          <div><div className="dl">Incoterm</div><div className="dv">{po.incoterms ? <Badge c="ba">{po.incoterms}</Badge> : <Badge c="bd">Missing</Badge>} <span className="small muted">{rule?.label}</span></div></div>
+          <div><div className="dl">Freight</div><div className="dv">{rule?.freight ?? '—'}</div></div>
+          <div><div className="dl">Insurance</div><div className="dv">{po.incoterms === 'CFR' ? 'Buyer (Company)' : po.incoterms === 'CIF' ? 'Seller (Supplier)' : rule?.insurance ?? '—'}</div></div>
+          <div><div className="dl">Logistics Officer</div><div className="dv">{po.logistics_officer_name ?? <span className="muted">Not assigned (all LOs notified)</span>}</div></div>
+        </div>
+        <div className="fu-action">
+          <i className={`ti ${rule?.workflow === 'booking' ? 'ti-truck-delivery' : rule ? 'ti-mail-forward' : 'ti-alert-triangle'}`} />
+          <div style={{ flex: 1 }}>
+            <strong>{rule ? rule.action : 'No Incoterm on this PO, so the follow-up cannot be routed.'}</strong>
+            <div className="small muted">{rule ? `Triggered by: ${rule.trigger}. ${rule.workflow === 'booking' ? 'Book an approved freight forwarder for each shipment.' : 'Send the supplier a shipment notification link for each shipment.'}` : 'Set the Incoterm (it normally comes from SAP B1).'}</div>
+          </div>
+          {editable && <button className="btn btn-sm" onClick={() => setDetails({ incoterms: po.incoterms, logistics_officer_id: po.logistics_officer_id })}><i className="ti ti-pencil" />Incoterm / LO</button>}
+        </div>
+      </div>
+
+      <div className="card flush" style={{ marginBottom: 14 }}>
+        <table>
+          <thead><tr><th>Shipment</th><th>Follow-up status</th><th>{fu.workflow === 'booking' ? 'Freight booking' : 'Supplier notification'}</th><th>ETD → ETA</th><th className="num">Action</th></tr></thead>
+          <tbody>
+            {fu.targets.length === 0 && <tr><td colSpan={5} className="empty">Add a consignment to start follow-up.</td></tr>}
+            {fu.targets.map((t) => {
+              const b = t.booking;
+              const n = t.notice;
+              const cons = po.consignments?.find((c) => c.id === t.consignment_id);
+              const etd = cons ? cons.etd : po.etd;
+              return (
+                <tr key={t.consignment_id ?? 0}>
+                  <td style={{ fontWeight: 600 }}>{targetName(t)}</td>
+                  <td><Badge c={t.tone}>{t.label}</Badge>{t.prefiling && <> <Badge c="bw" icon="ti-alarm">Pre-file</Badge></>}</td>
+                  <td className="small">
+                    {fu.workflow === 'booking' && b && (
+                      <>
+                        <div><strong>{b.forwarder_name}</strong> · {b.mode} · {b.origin} → {b.destination}</div>
+                        <div className="muted">{b.status === 'Confirmed' ? `Ref ${b.booking_ref} · ${b.vessel}` : `Requested ${fmtDate(b.requested_at)} · cargo ready ${fmtDate(b.cargo_ready_date)}`}</div>
+                      </>
+                    )}
+                    {fu.workflow === 'supplier' && n && (
+                      <>
+                        {n.status === 'Submitted' || n.status === 'Confirmed'
+                          ? <><div><strong>BL/AWB {n.bl_awb}</strong> · {n.mode} · {n.vessel}</div><div className="muted">Shipped {fmtDate(n.ship_date)} · submitted {fmtDate(n.submitted_at)}</div></>
+                          : <><div>{n.supplier_email || 'Link created'} · expires {fmtDate(n.expires_at)}</div>{n.status === 'Correction Requested' && <div className="muted">Asked: “{n.review_note}”</div>}</>}
+                      </>
+                    )}
+                    {!b && !n && <span className="muted">—</span>}
+                  </td>
+                  <td className="small">{fmtDate(etd)} → {fmtDate(t.eta)}</td>
+                  <td className="num">
+                    {editable && t.state !== 'arrived' && rule && (
+                      <div className="row" style={{ justifyContent: 'flex-end' }}>
+                        {fu.workflow === 'booking' && !b && <button className="btn btn-p btn-sm" onClick={() => setBooking(t)}><i className="ti ti-truck-delivery" />Book forwarder</button>}
+                        {fu.workflow === 'booking' && b?.status === 'Requested' && <button className="btn btn-s btn-sm" onClick={() => setConfirm(b)}><i className="ti ti-check" />Log confirmation</button>}
+                        {fu.workflow === 'booking' && b && <button className="btn btn-sm" disabled={busy} onClick={() => act(() => api.post<PO>(`/pos/${po.id}/bookings/${b.id}/cancel`), 'Booking cancelled')}>Cancel</button>}
+                        {fu.workflow === 'supplier' && !n && (
+                          <button className="btn btn-p btn-sm" onClick={() => setLink(t)}><i className="ti ti-link" />Create supplier link</button>
+                        )}
+                        {fu.workflow === 'supplier' && n && (n.status === 'Awaiting Supplier' || n.status === 'Correction Requested') && <CopyLink token={n.token} />}
+                        {fu.workflow === 'supplier' && n?.status === 'Submitted' && <button className="btn btn-p btn-sm" onClick={() => setReview(n)}><i className="ti ti-clipboard-check" />Review</button>}
+                        {fu.workflow === 'supplier' && n && ['Awaiting Supplier', 'Correction Requested', 'Submitted'].includes(n.status) && (
+                          <button className="btn btn-sm" disabled={busy} onClick={() => act(() => api.post<PO>(`/pos/${po.id}/supplier-links/${n.id}/revoke`), 'Supplier link withdrawn')}>Revoke</button>
+                        )}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {details && (
+        <Modal title="Incoterm and Logistics Officer" onClose={() => setDetails(null)}>
+          <div className="fg2">
+            <Field label="Incoterm">
+              <select className="fi" value={details.incoterms} onChange={(e) => setDetails({ ...details, incoterms: e.target.value })}>
+                <option value="">— not set —</option>
+                {['EXW', 'FCA', 'FOB', 'CFR', 'CIF', 'DAP', 'DDP'].map((c) => <option key={c}>{c}</option>)}
+                {details.incoterms && !['EXW', 'FCA', 'FOB', 'CFR', 'CIF', 'DAP', 'DDP'].includes(details.incoterms) && <option>{details.incoterms}</option>}
+              </select>
+            </Field>
+            <Field label="Assigned Logistics Officer">
+              <select className="fi" value={details.logistics_officer_id ?? ''} onChange={(e) => setDetails({ ...details, logistics_officer_id: e.target.value ? Number(e.target.value) : null })}>
+                <option value="">— not assigned —</option>
+                {(officers.data ?? []).filter((u) => u.role === 'logistics' || u.role === 'admin').map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+              </select>
+            </Field>
+          </div>
+          <p className="small muted">The Incoterm normally comes from SAP B1. Change it here only if SAP had none or it was wrong.</p>
+          <div className="actions">
+            <button className="btn btn-sm" onClick={() => setDetails(null)}>Cancel</button>
+            <button className="btn btn-p btn-sm" disabled={busy} onClick={async () => (await act(() => api.patch<PO>(`/pos/${po.id}/details`, details), '✓ Saved')) && setDetails(null)}>Save</button>
+          </div>
+        </Modal>
+      )}
+      {booking && <BookingModal po={po} target={booking} onClose={() => setBooking(null)} onSaved={(r) => { onChange(r); setBooking(null); }} />}
+      {confirm && <ConfirmBookingModal po={po} booking={confirm} onClose={() => setConfirm(null)} onSaved={(r) => { onChange(r); setConfirm(null); }} />}
+      {link && <LinkModal po={po} target={link} onClose={() => setLink(null)} onSaved={onChange} />}
+      {review && <ReviewModal po={po} notice={review} onClose={() => setReview(null)} onSaved={(r) => { onChange(r); setReview(null); }} />}
+    </>
+  );
+}
+
+function CopyLink({ token }: { token: string }) {
+  const toast = useToast();
+  return (
+    <button className="btn btn-sm" onClick={async () => { await navigator.clipboard?.writeText(supplierUrl(token)).catch(() => {}); toast('✓ Supplier link copied'); }}>
+      <i className="ti ti-copy" />Copy link
+    </button>
+  );
+}
+
+function BookingModal({ po, target, onClose, onSaved }: { po: PO; target: FollowupTarget; onClose: () => void; onSaved: (po: PO) => void }) {
+  const { data: ffs } = useApi<Forwarder[]>('/settings/forwarders');
+  const cons = po.consignments?.find((c) => c.id === target.consignment_id);
+  const [f, setF] = useState({ forwarder_id: 0, mode: 'Sea', origin: '', destination: 'Jebel Ali, Dubai', cargo_ready_date: '', cargo_details: cons?.weight ? `Weight ${cons.weight}` : '' });
+  const { busy, run } = useAction();
+  const active = (ffs ?? []).filter((x) => x.active);
+  const save = async () => {
+    const r = await run(() => api.post<PO>(`/pos/${po.id}/bookings`, {
+      ...f, forwarder_id: f.forwarder_id || active[0]?.id, consignment_id: target.consignment_id, cargo_ready_date: f.cargo_ready_date || null,
+    }), '✓ Booking request created');
+    if (r) onSaved(r);
+  };
+  return (
+    <Modal title={`Book freight forwarder — ${po.po_number} · ${targetName(target)}`} onClose={onClose}>
+      {ffs && active.length === 0 && <Alert tone="w" icon="ti-alert-triangle">No approved forwarders yet. An Admin can add them in Settings → Freight forwarders.</Alert>}
+      <div className="fg2">
+        <Field label="Approved freight forwarder">
+          <select className="fi" value={f.forwarder_id || active[0]?.id || ''} onChange={(e) => setF({ ...f, forwarder_id: Number(e.target.value) })}>
+            {active.map((x) => <option key={x.id} value={x.id}>{x.name} ({x.modes})</option>)}
+          </select>
+        </Field>
+        <Field label="Mode"><select className="fi" value={f.mode} onChange={(e) => setF({ ...f, mode: e.target.value })}><option>Sea</option><option>Air</option><option>Road</option></select></Field>
+        <Field label="Origin (collection / port)"><input className="fi" value={f.origin} placeholder={po.incoterms === 'EXW' ? "Supplier's premises" : 'e.g. Hamburg port'} onChange={(e) => setF({ ...f, origin: e.target.value })} /></Field>
+        <Field label="Destination"><input className="fi" value={f.destination} onChange={(e) => setF({ ...f, destination: e.target.value })} /></Field>
+        <Field label="Cargo ready date"><input className="fi" type="date" value={f.cargo_ready_date} onChange={(e) => setF({ ...f, cargo_ready_date: e.target.value })} /></Field>
+        <Field label="Cargo details"><input className="fi" value={f.cargo_details} placeholder="Packages, weight, dimensions" onChange={(e) => setF({ ...f, cargo_details: e.target.value })} /></Field>
+      </div>
+      <div className="actions"><button className="btn btn-sm" onClick={onClose}>Cancel</button><button className="btn btn-p btn-sm" disabled={busy || active.length === 0} onClick={save}>Create booking request</button></div>
+    </Modal>
+  );
+}
+
+function ConfirmBookingModal({ po, booking, onClose, onSaved }: { po: PO; booking: Booking; onClose: () => void; onSaved: (po: PO) => void }) {
+  const [f, setF] = useState({ booking_ref: '', vessel: '', etd: '', eta: '' });
+  const { busy, run } = useAction();
+  const save = async () => {
+    const r = await run(() => api.post<PO>(`/pos/${po.id}/bookings/${booking.id}/confirm`, f), '✓ Booking confirmed — ETA is now tracked');
+    if (r) onSaved(r);
+  };
+  return (
+    <Modal title={`Log confirmed booking — ${booking.forwarder_name}`} onClose={onClose}>
+      <div className="fg2">
+        <Field label="Booking reference"><input className="fi" value={f.booking_ref} onChange={(e) => setF({ ...f, booking_ref: e.target.value })} /></Field>
+        <Field label={booking.mode === 'Air' ? 'Flight' : 'Vessel / voyage'}><input className="fi" value={f.vessel} onChange={(e) => setF({ ...f, vessel: e.target.value })} /></Field>
+        <Field label="ETD"><input className="fi" type="date" value={f.etd} onChange={(e) => setF({ ...f, etd: e.target.value })} /></Field>
+        <Field label="ETA"><input className="fi" type="date" value={f.eta} onChange={(e) => setF({ ...f, eta: e.target.value })} /></Field>
+      </div>
+      <p className="small muted">LMP alerts the team 3 days before the ETA to prepare customs pre-filing.</p>
+      <div className="actions"><button className="btn btn-sm" onClick={onClose}>Cancel</button><button className="btn btn-p btn-sm" disabled={busy} onClick={save}>Confirm booking</button></div>
+    </Modal>
+  );
+}
+
+function LinkModal({ po, target, onClose, onSaved }: { po: PO; target: FollowupTarget; onClose: () => void; onSaved: (po: PO) => void }) {
+  const [f, setF] = useState({ supplier_email: '', days_valid: 14 });
+  const [created, setCreated] = useState<SupplierNotice | null>(null);
+  const { busy, run } = useAction();
+  const toast = useToast();
+  const save = async () => {
+    const r = await run(() => api.post<PO>(`/pos/${po.id}/supplier-links`, { ...f, consignment_id: target.consignment_id }), '✓ Supplier link created');
+    if (r) { onSaved(r); setCreated(r.supplier_notices!.find((n) => n.consignment_id === target.consignment_id && n.status === 'Awaiting Supplier') ?? null); }
+  };
+  return (
+    <Modal title={`Supplier shipment notification — ${po.po_number} · ${targetName(target)}`} onClose={onClose}>
+      {!created ? (
+        <>
+          <p className="small muted">{po.vendor} gets a private link to submit the shipping date, BL/AWB, ETD, ETA and vessel/flight. No account is needed, and the link only shows this shipment.</p>
+          <div className="fg2">
+            <Field label="Supplier contact email (optional)"><input className="fi" type="email" value={f.supplier_email} onChange={(e) => setF({ ...f, supplier_email: e.target.value })} /></Field>
+            <Field label="Link valid for (days)"><input className="fi" type="number" min={1} max={90} value={f.days_valid} onChange={(e) => setF({ ...f, days_valid: Number(e.target.value) })} /></Field>
+          </div>
+          <div className="actions"><button className="btn btn-sm" onClick={onClose}>Cancel</button><button className="btn btn-p btn-sm" disabled={busy} onClick={save}>Create link</button></div>
+        </>
+      ) : (
+        <>
+          <Alert tone="s" icon="ti-circle-check">Link ready. Send it to {created.supplier_email || 'the supplier'}. You'll get a notification here when they submit.</Alert>
+          <div className="row"><input className="fi" readOnly value={supplierUrl(created.token)} onFocus={(e) => e.target.select()} />
+            <button className="btn btn-p btn-sm" onClick={async () => { await navigator.clipboard?.writeText(supplierUrl(created.token)).catch(() => {}); toast('✓ Supplier link copied'); }}><i className="ti ti-copy" />Copy</button></div>
+          <div className="actions"><button className="btn btn-sm" onClick={onClose}>Done</button></div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+function ReviewModal({ po, notice, onClose, onSaved }: { po: PO; notice: SupplierNotice; onClose: () => void; onSaved: (po: PO) => void }) {
+  const [note, setNote] = useState('');
+  const { busy, run } = useAction();
+  const send = async (action: 'confirm' | 'correction') => {
+    const r = await run(() => api.post<PO>(`/pos/${po.id}/supplier-links/${notice.id}/review`, { action, note }),
+      action === 'confirm' ? '✓ Shipment details confirmed and applied' : 'Correction request sent to supplier link');
+    if (r) onSaved(r);
+  };
+  const rows: [string, string][] = [
+    ['Shipping date', fmtDate(notice.ship_date)], ['BL / AWB', notice.bl_awb], ['Mode', notice.mode], ['Vessel / flight', notice.vessel],
+    ['ETD', fmtDate(notice.etd)], ['ETA', fmtDate(notice.eta)],
+  ];
+  return (
+    <Modal title={`Review supplier submission — ${po.po_number}${notice.consignment_seq ? ` · Consignment ${notice.consignment_seq}` : ''}`} onClose={onClose}>
+      <div className="dg">{rows.map(([l, v]) => <div className="df" key={l}><div className="dl">{l}</div><div className="dv">{v || '—'}</div></div>)}</div>
+      {notice.supplier_note && <Alert tone="a" icon="ti-message">Supplier note: {notice.supplier_note}</Alert>}
+      <Field label="Note to supplier (needed for a correction)"><textarea className="fi" rows={2} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+      <div className="actions">
+        <button className="btn btn-sm" onClick={onClose}>Close</button>
+        <button className="btn btn-d btn-sm" disabled={busy} onClick={() => send('correction')}>Request correction</button>
+        <button className="btn btn-p btn-sm" disabled={busy} onClick={() => send('confirm')}><i className="ti ti-check" />Confirm details</button>
+      </div>
+    </Modal>
+  );
+}

@@ -212,3 +212,115 @@ describe('settings', () => {
     expect((await agents.admin.patch(`/api/settings/users/${me.id}`).send({ active: false })).status).toBe(400);
   });
 });
+
+describe('Incoterms shipment follow-up (FR-IMP-003..005)', () => {
+  const CSV = [
+    'DocNum,CardName,DocDate,DocDueDate,DocTotal,Incoterms,Project,TaxCode,U_ConsNo,U_BL,U_Vessel,U_QtyPct',
+    'PO-F-1,Danfoss,2025-07-01,2099-08-10,5000,FOB,PRJ-11,IMPVAT,,,,',
+    'PO-F-2,Hitachi,2025-07-01,2099-08-10,9000,CIF,PRJ-07,IMPVAT,1,,,50',
+    'PO-F-2,Hitachi,2025-07-01,2099-08-10,9000,CIF,PRJ-07,IMPVAT,2,,,50',
+    'PO-F-3,NoTerm Co,2025-07-01,2099-08-10,100,,PRJ-01,IMPVAT,,,,',
+  ].join('\n');
+  const ids: Record<string, number> = {};
+  let ffId: number;
+
+  it('routes each PO by its Incoterm', async () => {
+    expect((await agents.logistics.post('/api/uploads').field('type', 'PO').attach('file', Buffer.from(CSV), 'po.csv')).status).toBe(201);
+    const list = (await agents.logistics.get('/api/pos?q=PO-F-')).body;
+    for (const p of list) ids[p.po_number] = p.id;
+    const by = (n: string) => list.find((p: any) => p.po_number === n).followup;
+    expect(by('PO-F-1')).toMatchObject({ workflow: 'booking', state: 'freight_to_arrange', needs_action: true });
+    expect(by('PO-F-1').rule.freight).toBe('Buyer (Company)');
+    expect(by('PO-F-2')).toMatchObject({ workflow: 'supplier', state: 'awaiting_supplier_link' });
+    expect(by('PO-F-2').targets).toHaveLength(2);
+    expect(by('PO-F-3').state).toBe('unknown_incoterm');
+    const rules = (await agents.customs.get('/api/settings/incoterms')).body;
+    expect(rules.find((r: any) => r.codes.includes('DDP'))).toMatchObject({ workflow: 'supplier', monitorOnly: true });
+    const dash = (await agents.logistics.get('/api/dashboard')).body;
+    expect(dash.alerts.freightToArrange.map((r: any) => r.po_number)).toEqual(expect.arrayContaining(['PO-F-1', 'PO-F-3']));
+  });
+
+  it('books an approved forwarder for buyer-responsible terms and confirms it', async () => {
+    // Only admins manage the registry.
+    expect((await agents.logistics.post('/api/settings/forwarders').send({ name: 'X' })).status).toBe(403);
+    const ff = await agents.admin.post('/api/settings/forwarders').send({ name: 'Creek Freight', email: 'ops@creek.example' });
+    expect(ff.status).toBe(201);
+    ffId = ff.body.id;
+    const booking = { forwarder_id: ffId, mode: 'Sea', origin: 'Hamburg', destination: 'Jebel Ali', cargo_ready_date: '2099-07-20', cargo_details: '3 crates' };
+    // Wrong workflow for a CIF PO; finance cannot book.
+    expect((await agents.logistics.post(`/api/pos/${ids['PO-F-2']}/bookings`).send({ ...booking, consignment_id: null })).status).toBe(400);
+    expect((await agents.finance.post(`/api/pos/${ids['PO-F-1']}/bookings`).send(booking)).status).toBe(403);
+    let r = await agents.logistics.post(`/api/pos/${ids['PO-F-1']}/bookings`).send(booking);
+    expect(r.status).toBe(201);
+    expect(r.body.followup.state).toBe('booking_requested');
+    expect((await agents.logistics.post(`/api/pos/${ids['PO-F-1']}/bookings`).send(booking)).status).toBe(409);
+    const bid = r.body.bookings[0].id;
+    expect((await agents.logistics.post(`/api/pos/${ids['PO-F-1']}/bookings/${bid}/confirm`).send({ booking_ref: 'BK-1', vessel: 'Maersk K', etd: '2099-07-25', eta: '2099-07-20' })).status).toBe(400);
+    r = await agents.logistics.post(`/api/pos/${ids['PO-F-1']}/bookings/${bid}/confirm`).send({ booking_ref: 'BK-1', vessel: 'Maersk K', etd: '2099-07-25', eta: '2099-08-12' });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ vessel: 'Maersk K', etd: '2099-07-25', eta: '2099-08-12' });
+    expect(r.body.followup).toMatchObject({ state: 'booked', needs_action: false });
+  });
+
+  it('flags customs pre-filing 3 days before ETA', async () => {
+    const soon = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+    const r = await agents.logistics.patch(`/api/pos/${ids['PO-F-1']}/shipment`).send({ eta: soon });
+    expect(r.body.followup.prefiling).toBe(true);
+    expect(r.body.vessel).toBe('Maersk K'); // other details kept
+    const dash = (await agents.logistics.get('/api/dashboard')).body;
+    expect(dash.alerts.preFiling.some((x: any) => x.po_number === 'PO-F-1')).toBe(true);
+  });
+
+  it('runs the supplier notification flow per consignment and notifies the Logistics Officer', async () => {
+    const po = (await agents.logistics.get(`/api/pos/${ids['PO-F-2']}`)).body;
+    const c2 = po.consignments[1].id;
+    expect((await agents.logistics.post(`/api/pos/${ids['PO-F-2']}/supplier-links`).send({})).status).toBe(400); // partial: needs consignment
+    expect((await agents.logistics.post(`/api/pos/${ids['PO-F-1']}/supplier-links`).send({})).status).toBe(400); // FOB: wrong workflow
+    let r = await agents.logistics.post(`/api/pos/${ids['PO-F-2']}/supplier-links`).send({ consignment_id: c2, supplier_email: 'ship@hitachi.example' });
+    expect(r.status).toBe(201);
+    expect((await agents.logistics.post(`/api/pos/${ids['PO-F-2']}/supplier-links`).send({ consignment_id: c2 })).status).toBe(409);
+    const notice = r.body.supplier_notices[0];
+    const token = notice.token;
+
+    // The supplier needs no account; the link shows only this shipment.
+    const pub = request(app);
+    expect((await pub.get('/api/supplier/not-a-real-token-123456789')).status).toBe(404);
+    const v = await pub.get(`/api/supplier/${token}`);
+    expect(v.body).toMatchObject({ po_number: 'PO-F-2', consignment_seq: 2, status: 'Awaiting Supplier' });
+    expect(v.body.value).toBeUndefined();
+    expect((await pub.post(`/api/supplier/${token}`).send({ ship_date: '2099-07-01', bl_awb: '', etd: '2099-07-02', eta: '2099-07-30', mode: 'Sea', vessel: 'X' })).status).toBe(400);
+    const sub = { ship_date: '2099-07-01', bl_awb: 'HLCU-1234', etd: '2099-07-02', eta: '2099-07-30', mode: 'Sea', vessel: 'Hapag Express' };
+    expect((await pub.post(`/api/supplier/${token}`).send(sub)).status).toBe(200);
+    expect((await pub.post(`/api/supplier/${token}`).send(sub)).status).toBe(409);
+
+    const notes = (await agents.logistics.get('/api/notifications')).body;
+    expect(notes.unread).toBeGreaterThan(0);
+    expect(notes.items[0].title).toContain('PO-F-2 consignment 2');
+
+    r = await agents.logistics.get(`/api/pos/${ids['PO-F-2']}`);
+    expect(r.body.followup.targets[1].state).toBe('supplier_submitted');
+    // Ask for a correction, supplier resubmits, LO confirms: details land on consignment 2 only.
+    expect((await agents.logistics.post(`/api/pos/${ids['PO-F-2']}/supplier-links/${notice.id}/review`).send({ action: 'correction', note: '' })).status).toBe(400);
+    r = await agents.logistics.post(`/api/pos/${ids['PO-F-2']}/supplier-links/${notice.id}/review`).send({ action: 'correction', note: 'BL number is incomplete' });
+    expect((await pub.get(`/api/supplier/${token}`)).body).toMatchObject({ status: 'Correction Requested', review_note: 'BL number is incomplete' });
+    expect((await pub.post(`/api/supplier/${token}`).send({ ...sub, bl_awb: 'HLCU-1234567' })).status).toBe(200);
+    r = await agents.logistics.post(`/api/pos/${ids['PO-F-2']}/supplier-links/${notice.id}/review`).send({ action: 'confirm' });
+    expect(r.status).toBe(200);
+    expect(r.body.consignments[1]).toMatchObject({ bl_awb: 'HLCU-1234567', vessel: 'Hapag Express', etd: '2099-07-02', eta: '2099-07-30' });
+    expect(r.body.consignments[0].bl_awb).toBe('');
+    expect(r.body.followup.targets[1].state).toBe('supplier_confirmed');
+    expect(r.body.followup.targets[0].state).toBe('awaiting_supplier_link');
+    expect((await pub.post(`/api/supplier/${token}`).send(sub)).status).toBe(409);
+  });
+
+  it('lets the LO set a missing Incoterm, then revoke a link', async () => {
+    let r = await agents.logistics.patch(`/api/pos/${ids['PO-F-3']}/details`).send({ incoterms: 'ddp' });
+    expect(r.body.incoterms).toBe('DDP');
+    expect(r.body.followup.state).toBe('monitor_arrival');
+    r = await agents.logistics.post(`/api/pos/${ids['PO-F-3']}/supplier-links`).send({});
+    const n = r.body.supplier_notices[0];
+    r = await agents.logistics.post(`/api/pos/${ids['PO-F-3']}/supplier-links/${n.id}/revoke`);
+    expect(r.body.supplier_notices[0].status).toBe('Revoked');
+    expect((await request(app).get(`/api/supplier/${n.token}`)).status).toBe(404);
+  });
+});

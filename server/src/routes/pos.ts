@@ -5,6 +5,7 @@ import { audit, one, pool, query, tx } from '../db.js';
 import { HttpError, notFound } from '../errors.js';
 import { isAllowedMime, saveFile } from '../storage.js';
 import { upload } from '../upload.js';
+import { followupsFor } from '../followup.js';
 import { createActivities } from '../workflow.js';
 
 export const posRouter = Router();
@@ -20,14 +21,20 @@ posRouter.get('/', async (req, res) => {
   if (f === 'arrived') where.push(`p.ship_status = 'Arrived'`);
   if (f === 'not-started') where.push('p.clearance_count = 0');
   if (f === 'open') where.push(`p.clearance_status <> 'Cleared'`);
+  if (f === 'mine') { params.push(req.user!.id); where.push(`p.logistics_officer_id = $${params.length}`); }
   if (q) {
     params.push(`%${q}%`);
-    where.push(`(p.po_number ILIKE $1 OR p.vendor ILIKE $1 OR p.project_code ILIKE $1)`);
+    const n = `$${params.length}`;
+    where.push(`(p.po_number ILIKE ${n} OR p.vendor ILIKE ${n} OR p.project_code ILIKE ${n})`);
   }
-  res.json(await query(`${PO_LIST} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY p.created_at DESC, p.id DESC`, params));
+  const rows = await query(`${PO_LIST} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY p.created_at DESC, p.id DESC`, params);
+  const fu = await followupsFor(rows);
+  let out = rows.map((r) => ({ ...r, followup: fu.get(r.id) }));
+  if (f === 'action') out = out.filter((r) => r.clearance_status === 'Not Started' && (r.followup?.needs_action || r.followup?.prefiling));
+  res.json(out);
 });
 
-async function loadPO(id: number) {
+export async function loadPO(id: number) {
   const po = await one(`${PO_LIST} WHERE p.id = $1`, [id]);
   if (!po) throw notFound('Purchase order');
   po.consignments = await query(
@@ -45,6 +52,15 @@ async function loadPO(id: number) {
      WHERE c.po_id = $1 ORDER BY pc.seq NULLS FIRST, c.id`,
     [id],
   );
+  po.followup = (await followupsFor([po])).get(po.id);
+  po.bookings = await query(
+    `SELECT b.*, f.name AS forwarder_name, f.email AS forwarder_email, pc.seq AS consignment_seq, u.name AS requested_by_name
+     FROM freight_bookings b JOIN freight_forwarders f ON f.id = b.forwarder_id LEFT JOIN po_consignments pc ON pc.id = b.consignment_id
+     LEFT JOIN users u ON u.id = b.requested_by WHERE b.po_id = $1 ORDER BY b.id DESC`, [id]);
+  po.supplier_notices = await query(
+    `SELECT n.*, pc.seq AS consignment_seq, u.name AS reviewed_by_name FROM supplier_notifications n
+     LEFT JOIN po_consignments pc ON pc.id = n.consignment_id LEFT JOIN users u ON u.id = n.reviewed_by
+     WHERE n.po_id = $1 ORDER BY n.id DESC`, [id]);
   po.documents = await query(
     `SELECT d.id, d.doc_type, d.created_at, f.id AS file_id, f.original_name FROM documents d JOIN files f ON f.id = d.file_id
      WHERE d.po_id = $1 ORDER BY d.created_at`,
@@ -57,16 +73,49 @@ posRouter.get('/:id', async (req, res) => {
   res.json(await loadPO(Number(req.params.id)));
 });
 
-const shipSchema = z.object({ ship_status: z.enum(['Pending', 'In Transit', 'Arrived']) });
+const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const shipSchema = z.object({
+  ship_status: z.enum(['Pending', 'In Transit', 'Arrived']).optional(),
+  bl_awb: z.string().trim().optional(),
+  vessel: z.string().trim().optional(),
+  etd: date.nullable().optional(),
+  eta: date.nullable().optional(),
+  ship_date: date.nullable().optional(),
+});
 
+/** Status and shipment details of a full (non-partial) PO. Fields left out keep their value. */
 posRouter.patch('/:id/shipment', requirePermission('shipment:update'), async (req, res) => {
   const id = Number(req.params.id);
-  const { ship_status } = shipSchema.parse(req.body);
-  const po = await one('SELECT is_partial FROM purchase_orders WHERE id = $1', [id]);
+  const b = shipSchema.parse(req.body);
+  const po = await one('SELECT * FROM purchase_orders WHERE id = $1', [id]);
   if (!po) throw notFound('Purchase order');
-  if (po.is_partial) throw new HttpError(400, 'For partial shipments, mark each consignment as arrived instead');
-  await pool.query('UPDATE purchase_orders SET ship_status=$1, updated_at=now() WHERE id=$2', [ship_status, id]);
-  await audit(pool, req.user!.id, 'ship_status', 'purchase_order', id, { ship_status });
+  if (po.is_partial && b.ship_status) throw new HttpError(400, 'For partial shipments, mark each consignment as arrived instead');
+  const pick = <K extends keyof typeof b>(k: K) => (b[k] !== undefined ? b[k] : po[k]);
+  await pool.query('UPDATE purchase_orders SET ship_status=$1, bl_awb=$2, vessel=$3, etd=$4, eta=$5, ship_date=$6, updated_at=now() WHERE id=$7', [
+    pick('ship_status'), pick('bl_awb'), pick('vessel'), pick('etd'), pick('eta'), pick('ship_date'), id,
+  ]);
+  await audit(pool, req.user!.id, 'update_shipment', 'purchase_order', id, b);
+  res.json(await loadPO(id));
+});
+
+const detailsSchema = z.object({
+  incoterms: z.string().trim().toUpperCase().max(20).optional(),
+  logistics_officer_id: z.number().int().nullable().optional(),
+});
+
+/** Incoterm override (when SAP had none) and the assigned Logistics Officer. */
+posRouter.patch('/:id/details', requirePermission('shipment:update'), async (req, res) => {
+  const id = Number(req.params.id);
+  const b = detailsSchema.parse(req.body);
+  const po = await one('SELECT * FROM purchase_orders WHERE id = $1', [id]);
+  if (!po) throw notFound('Purchase order');
+  if (b.logistics_officer_id && !(await one(`SELECT 1 FROM users WHERE id=$1 AND role IN ('logistics','admin') AND active`, [b.logistics_officer_id]))) {
+    throw new HttpError(400, 'Choose an active Logistics Officer');
+  }
+  await pool.query('UPDATE purchase_orders SET incoterms=$1, logistics_officer_id=$2, updated_at=now() WHERE id=$3', [
+    b.incoterms ?? po.incoterms, b.logistics_officer_id !== undefined ? b.logistics_officer_id : po.logistics_officer_id, id,
+  ]);
+  await audit(pool, req.user!.id, 'update_details', 'purchase_order', id, b);
   res.json(await loadPO(id));
 });
 
@@ -78,11 +127,16 @@ posRouter.post('/:id/split', requirePermission('shipment:update'), async (req, r
     if (!po) throw notFound('Purchase order');
     if (po.is_partial) throw new HttpError(400, 'This PO is already a partial shipment');
     await db.query(`UPDATE purchase_orders SET is_partial = TRUE, ship_status = 'Partial', updated_at=now() WHERE id=$1`, [id]);
-    const c1 = await one('INSERT INTO po_consignments (po_id, seq, qty_pct, eta, arrived, arrived_at) VALUES ($1, 1, 100, $2, $3, $4) RETURNING id', [
-      id, po.eta, po.ship_status === 'Arrived', po.ship_status === 'Arrived' ? new Date() : null,
-    ], db);
-    // A clearance already opened for the whole PO now belongs to consignment 1.
-    await db.query('UPDATE clearances SET consignment_id = $1 WHERE po_id = $2 AND consignment_id IS NULL', [c1.id, id]);
+    const c1 = await one(
+      `INSERT INTO po_consignments (po_id, seq, qty_pct, eta, arrived, arrived_at, bl_awb, vessel, etd, ship_date)
+       VALUES ($1, 1, 100, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+      [id, po.eta, po.ship_status === 'Arrived', po.ship_status === 'Arrived' ? new Date() : null, po.bl_awb, po.vessel, po.etd, po.ship_date],
+      db,
+    );
+    // A clearance, booking or supplier notice for the whole PO now belongs to consignment 1.
+    for (const t of ['clearances', 'freight_bookings', 'supplier_notifications']) {
+      await db.query(`UPDATE ${t} SET consignment_id = $1 WHERE po_id = $2 AND consignment_id IS NULL`, [c1.id, id]);
+    }
     await audit(db, req.user!.id, 'split', 'purchase_order', id);
   });
   res.json(await loadPO(id));
@@ -94,6 +148,8 @@ const consSchema = z.object({
   qty_pct: z.number().min(0).max(100).nullable().default(null),
   eta: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null),
   weight: z.string().trim().default(''),
+  etd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null),
+  ship_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null),
 });
 
 posRouter.post('/:id/consignments', requirePermission('shipment:update'), async (req, res) => {
@@ -106,8 +162,8 @@ posRouter.post('/:id/consignments', requirePermission('shipment:update'), async 
       throw new HttpError(400, 'This PO already has a clearance for the whole shipment. Use "Split to partial" first.');
     }
     const { next } = (await one('SELECT COALESCE(max(seq),0)+1 AS next FROM po_consignments WHERE po_id=$1', [id], db))!;
-    await db.query('INSERT INTO po_consignments (po_id, seq, bl_awb, vessel, qty_pct, eta, weight) VALUES ($1,$2,$3,$4,$5,$6,$7)', [
-      id, next, b.bl_awb, b.vessel, b.qty_pct, b.eta, b.weight,
+    await db.query('INSERT INTO po_consignments (po_id, seq, bl_awb, vessel, qty_pct, eta, weight, etd, ship_date) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [
+      id, next, b.bl_awb, b.vessel, b.qty_pct, b.eta, b.weight, b.etd, b.ship_date,
     ]);
     await db.query(`UPDATE purchase_orders SET is_partial = TRUE, ship_status = 'Partial', updated_at=now() WHERE id=$1`, [id]);
     await audit(db, req.user!.id, 'add_consignment', 'purchase_order', id, b);
@@ -122,6 +178,8 @@ const consPatch = z.object({
   qty_pct: z.number().min(0).max(100).nullable().optional(),
   eta: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   weight: z.string().trim().optional(),
+  etd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  ship_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   arrived: z.boolean().optional(),
 });
 
@@ -137,9 +195,9 @@ posRouter.patch('/:id/consignments/:cid', requirePermission('shipment:update'), 
     }
     await db.query(
       `UPDATE po_consignments SET bl_awb=$1, vessel=$2, qty_pct=$3, eta=$4, weight=$5, arrived=$6,
-         arrived_at = CASE WHEN $6 AND NOT arrived THEN now() WHEN NOT $6 THEN NULL ELSE arrived_at END WHERE id=$7`,
+         arrived_at = CASE WHEN $6 AND NOT arrived THEN now() WHEN NOT $6 THEN NULL ELSE arrived_at END, etd=$8, ship_date=$9 WHERE id=$7`,
       [b.bl_awb ?? c.bl_awb, b.vessel ?? c.vessel, b.qty_pct !== undefined ? b.qty_pct : c.qty_pct, b.eta !== undefined ? b.eta : c.eta,
-        b.weight ?? c.weight, arrived, c.id],
+        b.weight ?? c.weight, arrived, c.id, b.etd !== undefined ? b.etd : c.etd, b.ship_date !== undefined ? b.ship_date : c.ship_date],
     );
     const { all_arrived } = (await one('SELECT bool_and(arrived) AS all_arrived FROM po_consignments WHERE po_id=$1', [id], db))!;
     await db.query('UPDATE purchase_orders SET ship_status=$1, updated_at=now() WHERE id=$2', [all_arrived ? 'Arrived' : 'Partial', id]);

@@ -1,5 +1,8 @@
 import { useNavigate } from 'react-router';
-import { aedShort, Alert, DaysLeft, Kpi, Loading, ShipBadge, StatusBadge, useApi, usePage } from '../components/ui';
+import { aedShort, Alert, DaysLeft, fmtDate, Kpi, Loading, ShipBadge, StatusBadge, useApi, usePage } from '../components/ui';
+
+interface FuRow { id: number; po_number: string; vendor: string; incoterms: string; consignment_seq: number | null; eta: string | null; days_to_eta: number | null; reason?: string }
+const what = (r: FuRow) => `${r.po_number}${r.consignment_seq ? ` consignment ${r.consignment_seq}` : ''} (${r.vendor}${r.incoterms ? `, ${r.incoterms}` : ''})`;
 
 interface Dash {
   kpis: { active_pos: number; partial_pos: number; clearances_in_progress: number; clearances_cleared: number; active_sos: number; month_costs: number; month_projects: number };
@@ -8,6 +11,7 @@ interface Dash {
     partialInProgress: { id: number; po_number: string; vendor: string; arrived: number; total: number; clearance_count: number; cleared_count: number }[];
     overdue: { id: number; po_number: string; vendor: string; days: number; pending_consignments: number }[];
     soDueSoon: { id: number; so_number: string; customer: string; days_left: number }[];
+    freightToArrange: FuRow[]; supplierToReview: FuRow[]; awaitingSupplier: FuRow[]; preFiling: FuRow[];
   };
   pos: { id: number; po_number: string; vendor: string; ship_status: string; clearance_status: string }[];
   sos: { id: number; so_number: string; customer: string; doc_status: string; days_left: number | null }[];
@@ -30,6 +34,31 @@ export function Dashboard() {
         <Kpi label={`Posted costs (${month})`} value={aedShort(kpis.month_costs)} tone="purple" sub={`Across ${kpis.month_projects} project${kpis.month_projects === 1 ? '' : 's'}`} />
       </div>
 
+      {alerts.preFiling.map((r) => (
+        <Alert key={`pf-${r.id}-${r.consignment_seq}`} tone="w" icon="ti-alarm">
+          <strong>Customs pre-filing:</strong> {what(r)} arrives {r.days_to_eta === 0 ? 'today' : `in ${r.days_to_eta} day${r.days_to_eta === 1 ? '' : 's'}`} ({fmtDate(r.eta)}). Prepare the pre-filing now.{' '}
+          <span className="lnk" onClick={() => nav(`/pos/${r.id}`)}>Open PO →</span>
+        </Alert>
+      ))}
+      {alerts.supplierToReview.map((r) => (
+        <Alert key={`sr-${r.id}-${r.consignment_seq}`} tone="a" icon="ti-mail-check">
+          <strong>Supplier shipment notice received:</strong> {what(r)} — review and confirm the BL/AWB, ETD and ETA.{' '}
+          <span className="lnk" onClick={() => nav(`/pos/${r.id}`)}>Review →</span>
+        </Alert>
+      ))}
+      {alerts.freightToArrange.map((r) => (
+        <Alert key={`fa-${r.id}-${r.consignment_seq}`} tone="d" icon="ti-truck-delivery">
+          <strong>{r.reason === 'Freight to arrange' ? 'Freight to arrange:' : 'Incoterm missing:'}</strong> {what(r)} —{' '}
+          {r.reason === 'Freight to arrange' ? 'the company is responsible for freight. Book an approved forwarder.' : 'set the Incoterm so LMP can route the follow-up.'}{' '}
+          <span className="lnk" onClick={() => nav(`/pos/${r.id}`)}>Open PO →</span>
+        </Alert>
+      ))}
+      {alerts.awaitingSupplier.map((r) => (
+        <Alert key={`as-${r.id}-${r.consignment_seq}`} tone="p" icon="ti-mail-forward">
+          <strong>Supplier notification not sent:</strong> {what(r)} — the supplier arranges freight. Send them a shipment notification link.{' '}
+          <span className="lnk" onClick={() => nav(`/pos/${r.id}`)}>Open PO →</span>
+        </Alert>
+      ))}
       {alerts.readyToClear.map((p) => (
         <Alert key={`${p.id}-${p.consignment_seq}`} tone="a" icon="ti-info-circle">
           <strong>Convert to clearance ready:</strong> {p.po_number} ({p.vendor}){' '}

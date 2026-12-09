@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { Alert, Badge, Field, Loading, Modal, useAction, useApi, usePage } from '../components/ui';
-import type { PaymentAccount, TaxCode } from '../types';
+import type { Forwarder, IncotermRule, PaymentAccount, TaxCode } from '../types';
 
 interface User { id: number; name: string; email: string; role: string; active: boolean }
 interface Template { id: number; kind: 'IMPORT' | 'EXPORT'; seq: number; name: string; payment_account_id: number | null; account_name: string | null }
@@ -15,7 +15,7 @@ export function Settings() {
   usePage('Settings');
   const { can } = useAuth();
   const admin = can('settings:manage');
-  const tabs = [admin && 'Team / users', 'Tax code mappings', 'Payment accounts', 'Activity steps', 'My account'].filter(Boolean) as string[];
+  const tabs = [admin && 'Team / users', 'Tax code mappings', 'Incoterm routing', 'Freight forwarders', 'Payment accounts', 'Activity steps', 'My account'].filter(Boolean) as string[];
   const [tab, setTab] = useState(tabs[0]);
 
   return (
@@ -24,6 +24,8 @@ export function Settings() {
       {!admin && tab !== 'My account' && <Alert tone="a" icon="ti-lock">Only Admins can change settings. You can view them here.</Alert>}
       {tab === 'Team / users' && <Users />}
       {tab === 'Tax code mappings' && <TaxCodes admin={admin} />}
+      {tab === 'Incoterm routing' && <Incoterms />}
+      {tab === 'Freight forwarders' && <Forwarders admin={admin} />}
       {tab === 'Payment accounts' && <Accounts admin={admin} />}
       {tab === 'Activity steps' && <Steps admin={admin} />}
       {tab === 'My account' && <MyAccount />}
@@ -225,6 +227,71 @@ function MyAccount() {
         </div>
         <button className="btn btn-p btn-sm" style={{ marginTop: 12 }} disabled={busy || !cur || next.length < 8}>Change password</button>
       </form>
+    </div>
+  );
+}
+
+function Incoterms() {
+  const { data, error } = useApi<IncotermRule[]>('/settings/incoterms');
+  if (!data) return <Loading error={error} />;
+  return (
+    <div className="card flush">
+      <table>
+        <thead><tr><th>Incoterm</th><th>Freight</th><th>Insurance</th><th>LMP action required</th><th>Triggered by</th><th>Workflow</th></tr></thead>
+        <tbody>
+          {data.map((r) => (
+            <tr key={r.label}>
+              <td style={{ fontWeight: 600 }}>{r.label}</td><td>{r.freight}</td><td>{r.insurance}</td><td>{r.action}</td><td>{r.trigger}</td>
+              <td>{r.workflow === 'booking' ? <Badge c="bd" icon="ti-truck-delivery">Forwarder booking</Badge> : <Badge c="ba" icon="ti-mail-forward">Supplier notification</Badge>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="small muted" style={{ padding: '10px 16px' }}>The Incoterm on each PO comes from the SAP B1 upload. LMP reads it and shows the Logistics Officer the matching follow-up on the PO.</div>
+    </div>
+  );
+}
+
+function Forwarders({ admin }: { admin: boolean }) {
+  const { data, error, reload } = useApi<Forwarder[]>('/settings/forwarders');
+  const [edit, setEdit] = useState<Partial<Forwarder> | null>(null);
+  const { busy, run } = useAction();
+  if (!data) return <Loading error={error} />;
+  const save = async () => {
+    if (!edit) return;
+    const body = { name: edit.name ?? '', contact_name: edit.contact_name ?? '', email: edit.email ?? '', phone: edit.phone ?? '', modes: edit.modes ?? 'Sea, Air', active: edit.active ?? true };
+    const r = await run(() => (edit.id ? api.patch(`/settings/forwarders/${edit.id}`, body) : api.post('/settings/forwarders', body)), '✓ Forwarder saved');
+    if (r) { setEdit(null); reload(); }
+  };
+  return (
+    <div className="card">
+      <div className="ch"><div className="ct">Approved freight forwarder registry</div>{admin && <button className="btn btn-p btn-sm" onClick={() => setEdit({ active: true, modes: 'Sea, Air' })}>+ Add forwarder</button>}</div>
+      <table>
+        <thead><tr><th>Name</th><th>Contact</th><th>Email</th><th>Phone</th><th>Modes</th><th>Status</th><th /></tr></thead>
+        <tbody>
+          {data.map((f) => (
+            <tr key={f.id}>
+              <td style={{ fontWeight: 600 }}>{f.name}</td><td>{f.contact_name || '—'}</td><td className="muted">{f.email || '—'}</td><td>{f.phone || '—'}</td><td>{f.modes}</td>
+              <td>{f.active ? <Badge c="bs" icon="ti-circle-check">Approved</Badge> : <Badge c="bn">Inactive</Badge>}</td>
+              <td className="num">{admin && <button className="btn btn-sm" onClick={() => setEdit(f)}>Edit</button>}</td>
+            </tr>
+          ))}
+          {data.length === 0 && <tr><td colSpan={7} className="empty">No forwarders yet.</td></tr>}
+        </tbody>
+      </table>
+      {edit && (
+        <Modal title={edit.id ? `Edit ${edit.name}` : 'Add freight forwarder'} onClose={() => setEdit(null)}>
+          <div className="fg2">
+            <Field label="Company name"><input className="fi" value={edit.name ?? ''} onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></Field>
+            <Field label="Contact person"><input className="fi" value={edit.contact_name ?? ''} onChange={(e) => setEdit({ ...edit, contact_name: e.target.value })} /></Field>
+            <Field label="Email"><input className="fi" type="email" value={edit.email ?? ''} onChange={(e) => setEdit({ ...edit, email: e.target.value })} /></Field>
+            <Field label="Phone"><input className="fi" value={edit.phone ?? ''} onChange={(e) => setEdit({ ...edit, phone: e.target.value })} /></Field>
+            <Field label="Modes"><input className="fi" value={edit.modes ?? ''} placeholder="Sea, Air, Road" onChange={(e) => setEdit({ ...edit, modes: e.target.value })} /></Field>
+            <label className="row small"><input type="checkbox" checked={edit.active ?? true} onChange={(e) => setEdit({ ...edit, active: e.target.checked })} /> Approved (available for bookings)</label>
+          </div>
+          <div className="actions"><button className="btn btn-sm" onClick={() => setEdit(null)}>Cancel</button><button className="btn btn-p btn-sm" disabled={busy} onClick={save}>Save</button></div>
+        </Modal>
+      )}
     </div>
   );
 }

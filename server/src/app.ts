@@ -12,10 +12,13 @@ import { authRouter } from './routes/auth.js';
 import { clearancesRouter } from './routes/clearances.js';
 import { dashboardRouter } from './routes/dashboard.js';
 import { filesRouter } from './routes/files.js';
+import { followupRouter } from './routes/followup.js';
+import { notificationsRouter } from './routes/notifications.js';
 import { posRouter } from './routes/pos.js';
 import { reportsRouter } from './routes/reports.js';
 import { settingsRouter } from './routes/settings.js';
 import { sosRouter } from './routes/sos.js';
+import { supplierRouter } from './routes/supplier.js';
 import { uploadsRouter } from './routes/uploads.js';
 
 export function createApp({ logRequests = true, webDir }: { logRequests?: boolean; webDir?: string } = {}) {
@@ -32,10 +35,13 @@ export function createApp({ logRequests = true, webDir }: { logRequests?: boolea
   });
 
   app.use('/api/auth', authRouter);
+  app.use('/api/supplier', supplierRouter); // public: supplier shipment notification links
   app.use('/api', requireAuth);
   app.use('/api/dashboard', dashboardRouter);
   app.use('/api/uploads', uploadsRouter);
   app.use('/api/pos', posRouter);
+  app.use('/api/pos', followupRouter);
+  app.use('/api/notifications', notificationsRouter);
   app.use('/api/clearances', clearancesRouter);
   app.use('/api/sos', sosRouter);
   app.use('/api/activities', activitiesRouter);

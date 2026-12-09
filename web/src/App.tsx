@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from 'react-router';
+import { Navigate, Route, Routes, useLocation } from 'react-router';
 import { useAuth } from './auth';
 import { Layout } from './components/Layout';
 import { Loading } from './components/ui';
@@ -13,10 +13,14 @@ import { Reports } from './pages/Reports';
 import { Settings } from './pages/Settings';
 import { SODetail } from './pages/SODetail';
 import { SOList } from './pages/SOList';
+import { SupplierPortal } from './pages/SupplierPortal';
 import { Upload } from './pages/Upload';
 
 export function App() {
   const { me, loading } = useAuth();
+  const loc = useLocation();
+  // Public page for suppliers: works without an LMP account.
+  if (loc.pathname.startsWith('/supplier/')) return <SupplierPortal token={loc.pathname.split('/')[2] ?? ''} />;
   if (loading) return <Loading />;
   if (!me) return <Login />;
   return (

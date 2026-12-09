@@ -1,9 +1,10 @@
 import { useState, type ReactNode } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
+import { api } from '../api';
 import logo from '../assets/logo.png';
 import { useAuth } from '../auth';
-import type { Permission } from '../types';
-import { TopbarProvider } from './ui';
+import type { Notification, Permission } from '../types';
+import { fmtDateTime, TopbarProvider, useApi } from './ui';
 
 const NAV: { sec: string; items: { to: string; icon: string; label: string; perm?: Permission; match?: string[] }[] }[] = [
   { sec: 'Overview', items: [
@@ -61,13 +62,46 @@ export function Layout() {
         </div>
       </nav>
       <div className="main">
-        <div className="topbar"><h2>{title}</h2><div className="ta">{actions}</div></div>
+        <div className="topbar"><h2>{title}</h2><div className="ta">{actions}<Bell /></div></div>
         <div className="pg">
           <TopbarProvider value={{ setTitle, setActions }}>
             <Outlet />
           </TopbarProvider>
         </div>
       </div>
+    </div>
+  );
+}
+
+function Bell() {
+  const nav = useNavigate();
+  const loc = useLocation();
+  const [open, setOpen] = useState(false);
+  const { data, reload } = useApi<{ unread: number; items: Notification[] }>(`/notifications?p=${loc.pathname}`);
+  const go = async (n: Notification) => {
+    if (!n.read_at) await api.post(`/notifications/${n.id}/read`);
+    setOpen(false);
+    reload();
+    if (n.link) nav(n.link);
+  };
+  return (
+    <div style={{ position: 'relative' }}>
+      <button className="bell" title="Notifications" onClick={() => setOpen(!open)}>
+        <i className="ti ti-bell" />{!!data?.unread && <span className="cnt">{data.unread}</span>}
+      </button>
+      {open && (
+        <div className="npanel">
+          <div className="nh">Notifications{!!data?.unread && <button className="btn btn-sm" onClick={async () => { await api.post('/notifications/read-all'); reload(); }}>Mark all read</button>}</div>
+          {(data?.items ?? []).map((n) => (
+            <div key={n.id} className={`ni2 ${n.read_at ? '' : 'unread'}`} onClick={() => go(n)}>
+              <div style={{ fontWeight: 600 }}>{n.title}</div>
+              <div className="muted">{n.body}</div>
+              <div className="small muted" style={{ marginTop: 3 }}>{fmtDateTime(n.created_at)}</div>
+            </div>
+          ))}
+          {data?.items.length === 0 && <div className="ni2 muted">Nothing yet.</div>}
+        </div>
+      )}
     </div>
   );
 }

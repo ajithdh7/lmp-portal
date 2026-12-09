@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { requirePermission } from '../auth.js';
 import { audit, one, pool, query } from '../db.js';
 import { HttpError, notFound } from '../errors.js';
+import { INCOTERM_RULES } from '../followup.js';
 
 export const settingsRouter = Router();
 
@@ -17,6 +18,12 @@ settingsRouter.get('/tax-codes', async (_req, res) => {
 settingsRouter.get('/activity-templates', async (_req, res) => {
   res.json(await query(`SELECT t.*, a.name AS account_name FROM activity_templates t
     LEFT JOIN payment_accounts a ON a.id = t.payment_account_id ORDER BY t.kind, t.seq`));
+});
+settingsRouter.get('/incoterms', (_req, res) => {
+  res.json(INCOTERM_RULES);
+});
+settingsRouter.get('/forwarders', async (_req, res) => {
+  res.json(await query('SELECT * FROM freight_forwarders ORDER BY active DESC, name'));
 });
 settingsRouter.get('/users/officers', async (_req, res) => {
   res.json(await query(`SELECT id, name, role FROM users WHERE active ORDER BY name`));
@@ -132,5 +139,34 @@ settingsRouter.patch('/activity-templates/:id', admin, async (req, res) => {
   ]);
   if (!row) throw notFound('Activity step');
   await audit(pool, req.user!.id, 'update', 'activity_template', row.id, b);
+  res.json(row);
+});
+
+// ---- Approved freight forwarder registry ----
+const forwarder = z.object({
+  name: z.string().trim().min(1),
+  contact_name: z.string().trim().default(''),
+  email: z.union([z.literal(''), z.string().trim().toLowerCase().email()]).default(''),
+  phone: z.string().trim().default(''),
+  modes: z.string().trim().default('Sea, Air'),
+  active: z.boolean().default(true),
+});
+
+settingsRouter.post('/forwarders', admin, async (req, res) => {
+  const b = forwarder.parse(req.body);
+  const row = await one('INSERT INTO freight_forwarders (name, contact_name, email, phone, modes, active) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *', [
+    b.name, b.contact_name, b.email, b.phone, b.modes, b.active,
+  ]);
+  await audit(pool, req.user!.id, 'create', 'freight_forwarder', row.id, b);
+  res.status(201).json(row);
+});
+
+settingsRouter.patch('/forwarders/:id', admin, async (req, res) => {
+  const b = forwarder.parse(req.body);
+  const row = await one('UPDATE freight_forwarders SET name=$1, contact_name=$2, email=$3, phone=$4, modes=$5, active=$6 WHERE id=$7 RETURNING *', [
+    b.name, b.contact_name, b.email, b.phone, b.modes, b.active, Number(req.params.id),
+  ]);
+  if (!row) throw notFound('Freight forwarder');
+  await audit(pool, req.user!.id, 'update', 'freight_forwarder', row.id, b);
   res.json(row);
 });

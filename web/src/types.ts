@@ -13,10 +13,42 @@ export interface PO {
   clearance_status: 'Not Started' | 'In Progress' | 'Partially Cleared' | 'Cleared';
   clearance_count: number; cleared_count: number; whole_clearance_id: number | null; whole_clearance_ref: string | null;
   days_outstanding: number; consignment_count: number; arrived_count: number;
+  bl_awb: string; vessel: string; etd: string | null; ship_date: string | null;
+  logistics_officer_id: number | null; logistics_officer_name: string | null;
+  followup?: Followup; bookings?: Booking[]; supplier_notices?: SupplierNotice[];
   consignments?: POConsignment[]; clearances?: POClearance[]; documents?: Doc[];
 }
+
+export type Tone = 'bs' | 'bw' | 'ba' | 'bd' | 'bn' | 'bp';
+export interface IncotermRule {
+  codes: string[]; label: string; freight: string; insurance: string; action: string; trigger: string;
+  workflow: 'booking' | 'supplier'; monitorOnly: boolean;
+}
+export interface FollowupTarget {
+  consignment_id: number | null; seq: number | null; state: string; label: string; tone: Tone; needs_action: boolean;
+  eta: string | null; days_to_eta: number | null; prefiling: boolean; booking: Booking | null; notice: SupplierNotice | null;
+}
+export interface Followup {
+  incoterm: string; rule: IncotermRule | null; workflow: 'booking' | 'supplier' | null; label: string; tone: Tone; state: string;
+  needs_action: boolean; prefiling: boolean; targets: FollowupTarget[];
+}
+export interface Forwarder { id: number; name: string; contact_name: string; email: string; phone: string; modes: string; active: boolean }
+export interface Booking {
+  id: number; po_id: number; consignment_id: number | null; consignment_seq?: number | null; forwarder_id: number; forwarder_name: string; forwarder_email?: string;
+  status: 'Requested' | 'Confirmed' | 'Cancelled'; mode: 'Sea' | 'Air' | 'Road'; origin: string; destination: string; cargo_ready_date: string | null;
+  cargo_details: string; booking_ref: string; vessel: string; etd: string | null; eta: string | null; requested_at: string; requested_by_name?: string;
+  confirmed_at: string | null;
+}
+export interface SupplierNotice {
+  id: number; po_id: number; consignment_id: number | null; consignment_seq?: number | null; token: string;
+  status: 'Awaiting Supplier' | 'Submitted' | 'Correction Requested' | 'Confirmed' | 'Revoked'; supplier_email: string; expires_at: string;
+  ship_date: string | null; bl_awb: string; etd: string | null; eta: string | null; vessel: string; mode: string; supplier_note: string;
+  submitted_at: string | null; review_note: string; reviewed_at: string | null; reviewed_by_name?: string | null; created_at: string;
+}
+export interface Notification { id: number; title: string; body: string; link: string; created_at: string; read_at: string | null }
 export interface POConsignment {
   id: number; seq: number; bl_awb: string; vessel: string; qty_pct: number | null; eta: string | null; weight: string; arrived: boolean;
+  etd: string | null; ship_date: string | null;
   clearance_id: number | null; clearance_ref: string | null; clearance_status: 'In Progress' | 'Cleared' | null;
 }
 export interface POClearance {
