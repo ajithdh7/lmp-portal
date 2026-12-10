@@ -9,13 +9,16 @@ type Bar = { label: string; value: number };
 interface Pending { type: string; owner: string; ref: string; link: string; party: string; project: string | null; stage: string; detail: string; age: number | null; due?: number | null; priority: 'High' | 'Medium' | 'Low' }
 interface Overview {
   filters: { project: string; officer?: number; period: string; trade: string; from: string; periods: Record<string, string>; projects: string[]; officers: { id: number; name: string }[] };
-  vitals: { open_pos: number; partial_pos: number; in_transit: number; arriving_14d: number; clearances_in_progress: number; cleared_period: number; cleared_prev: number; open_sos: number; sos_due_7d: number; cost_period: number; cost_prev: number; pending: number; pending_high: number };
+  vitals: { open_pos: number; partial_pos: number; in_transit: number; arriving_14d: number; clearances_in_progress: number; cleared_period: number; cleared_prev: number; open_sos: number; sos_due_7d: number; open_fi: number; fi_ready: number; cost_period: number; cost_prev: number; pending: number; pending_high: number };
   import: { show: boolean; pipeline: { stage: string; count: number }[]; incoterms: { code: string; count: number }[]; arrivals: { id: number; po_number: string; vendor: string; seq: number | null; eta: string; vessel: string; bl_awb: string }[];
     followup: Record<'freight_to_arrange' | 'quotes_out' | 'quotes_in' | 'awaiting_forwarder' | 'supplier_link' | 'awaiting_supplier' | 'supplier_review' | 'prefiling', number> };
   clearance: { show: boolean; in_progress: { id: number; ref: string; po_number: string; vendor: string; seq: number | null; total: number; done: number; cost: number; next_activity: string | null; created_at: string }[]; activity_mix: Mix[]; avg_days: number | null; avg_days_prev: number | null; cleared_period: number; ready: number };
   export: { show: boolean; status: { status: string; count: number }[]; due: { id: number; so_number: string; customer: string; destination: string; ship_date: string; days_left: number; done: number; total: number }[]; activity_mix: Mix[]; value_open: number;
     followup?: Record<'freight_to_book' | 'quotes_out' | 'quotes_in' | 'awaiting_forwarder' | 'insurance' | 'customer_link' | 'awaiting_customer' | 'customer_review' | 'booked' | 'preship', number> };
-  costs: { period: number; prev: number; import: number; export: number; lines: number; byProject: Bar[]; byAccount: Bar[]; byActivity: Bar[]; trend: { label: string; import: number; export: number }[] };
+  free_issue: { show: boolean; lines: number; open: number; partial: number; pipeline: { stage: string; count: number }[]; consignments: { total: number; arrived: number }; ready: number; in_clearance: number;
+    cleared_period: number; avg_days: number | null; avg_days_prev: number | null; missing_docs: number; value_open: { currency: string; amount: number }[]; by_customer: Bar[]; by_agent: Bar[]; cost_by_customer: Bar[];
+    avg_cost_cleared: number | null; cost_ratio: number | null; active: { id: number; ref: string; po_number: string; vendor: string; seq: number | null; total: number; done: number; cost: number; next_activity: string | null; created_at: string }[] };
+  costs: { period: number; prev: number; import: number; free_issue: number; export: number; lines: number; byProject: Bar[]; byAccount: Bar[]; byActivity: Bar[]; trend: { label: string; import: number; free_issue: number; export: number }[] };
   pending: Pending[];
   notifications: { unread: number; items: { id: number; title: string; body: string; link: string | null; created_at: string; read_at: string | null }[] };
 }
@@ -80,17 +83,18 @@ function MixBars({ rows }: { rows: Mix[] }) {
   })}</div>;
 }
 function Trend({ rows }: { rows: Overview['costs']['trend'] }) {
-  const W = 400, H = 150, L = 38, B = 20, T = 8, max = Math.max(1, ...rows.map((r) => r.import + r.export)) * 1.1, bw = (W - L - 6) / rows.length;
+  const W = 400, H = 150, L = 38, B = 20, T = 8, max = Math.max(1, ...rows.map((r) => r.import + r.free_issue + r.export)) * 1.1, bw = (W - L - 6) / rows.length;
   const y = (v: number) => T + (1 - v / max) * (H - T - B);
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Monthly logistics cost, import and export">
+    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Monthly logistics cost: import, free issue and export">
       {[0, 0.5, 1].map((f) => <g key={f}><line x1={L} x2={W - 6} y1={y(max * f / 1.1)} y2={y(max * f / 1.1)} stroke="var(--grid)" /><text x={L - 5} y={y(max * f / 1.1) + 3.5} textAnchor="end" fontSize="9.5">{k(max * f / 1.1)}</text></g>)}
       {rows.map((r, i) => {
         const x0 = L + i * bw + bw * 0.22, w = bw * 0.56;
         return (
           <g key={r.label}>
             <rect x={x0} y={y(r.import)} width={w} height={y(0) - y(r.import)} rx="2" fill="var(--plan)"><title>{`${r.label}: import AED ${r.import.toLocaleString()}`}</title></rect>
-            <rect x={x0} y={y(r.import + r.export)} width={w} height={y(r.import) - y(r.import + r.export)} rx="2" fill="var(--eff)"><title>{`${r.label}: export AED ${r.export.toLocaleString()}`}</title></rect>
+            <rect x={x0} y={y(r.import + r.free_issue)} width={w} height={y(r.import) - y(r.import + r.free_issue)} rx="2" fill="var(--fi)"><title>{`${r.label}: free issue AED ${r.free_issue.toLocaleString()}`}</title></rect>
+            <rect x={x0} y={y(r.import + r.free_issue + r.export)} width={w} height={y(r.import + r.free_issue) - y(r.import + r.free_issue + r.export)} rx="2" fill="var(--eff)"><title>{`${r.label}: export AED ${r.export.toLocaleString()}`}</title></rect>
             <text x={x0 + w / 2} y={H - 6} textAnchor="middle" fontSize="9.5">{r.label}</text>
           </g>
         );
@@ -111,7 +115,7 @@ function Ring({ value, label, sub }: { value: number; label: string; sub: string
 }
 
 const PCLS: Record<string, string> = { High: 'p-bad', Medium: 'p-warn', Low: 'p-n' };
-const TYPES = ['All', 'Freight', 'Supplier', 'Customs', 'Clearance', 'Export', 'Customer'];
+const TYPES = ['All', 'Freight', 'Supplier', 'Customs', 'Clearance', 'Free issue', 'Export', 'Customer'];
 type SortKey = 'priority' | 'ref' | 'type' | 'party' | 'stage' | 'age' | 'due';
 
 function PendingTable({ rows }: { rows: Pending[] }) {
@@ -209,7 +213,9 @@ export function Dashboard() {
     </div>
   );
   if (!data) return shell(<Loading error={error} />);
-  const { vitals: v, import: im, clearance: cl, export: ex, costs: co, filters } = data;
+  const { vitals: v, import: im, clearance: cl, export: ex, costs: co, filters, free_issue: fi } = data;
+  const fiTotal = Math.max(1, fi.pipeline.reduce((s, p) => s + p.count, 0));
+  const money = (cur: string, n: number) => `${cur} ${k(n)}`;
   const fu = im.followup;
   const period = filters.periods[filters.period];
   const pipeTotal = Math.max(1, im.pipeline.reduce((s, p) => s + p.count, 0));
@@ -233,7 +239,7 @@ export function Dashboard() {
               {Object.entries(filters.periods).map(([id, l]) => <option key={id} value={id}>{l}</option>)}
             </select>
             <select className="dx-sel" aria-label="Function" value={filters.trade} onChange={(e) => set('trade', e.target.value)}>
-              <option value="all">Import + Export</option><option value="import">Import only</option><option value="export">Export only</option>
+              <option value="all">All functions</option><option value="import">Import only</option><option value="free_issue">Free issue only</option><option value="export">Export only</option>
             </select>
             <select className="dx-sel" aria-label="Project" value={filters.project} onChange={(e) => set('project', e.target.value)}>
               <option value="">All projects</option>{filters.projects.map((p) => <option key={p}>{p}</option>)}
@@ -249,6 +255,7 @@ export function Dashboard() {
           <div className="dx-vital click" onClick={() => nav('/pos')}><span className="l">Open import POs</span><span className="v">{v.open_pos}</span><span className="s"><b>{v.partial_pos}</b> partial shipments</span></div>
           <div className="dx-vital"><span className="l">Arriving · 14 days</span><span className="v">{v.arriving_14d}</span><span className="s"><b>{fu.prefiling}</b> due for pre-filing</span></div>
           <div className="dx-vital click" onClick={() => nav('/clearances')}><span className="l">Clearances open</span><span className="v">{v.clearances_in_progress}</span><span className="s"><b>{v.cleared_period}</b> cleared · {period.toLowerCase()}</span></div>
+          <div className="dx-vital click" onClick={() => nav('/free-issues')}><span className="l">Free issue open</span><span className="v">{v.open_fi}</span><span className="s"><b>{v.fi_ready}</b> ready to clear</span></div>
           <div className="dx-vital click" onClick={() => nav('/sos')}><span className="l">Open export SOs</span><span className="v">{v.open_sos}</span><span className="s"><b>{v.sos_due_7d}</b> ship within 7 days</span></div>
           <div className="dx-vital click" onClick={() => nav('/reports')}><span className="l">Logistics cost</span><span className="v">{aed(v.cost_period)}</span><span className="s"><Delta now={v.cost_period} prev={v.cost_prev} invert unit="%" /></span></div>
           <div className="dx-vital"><span className="l">Pending actions</span><span className="v">{v.pending}</span><span className="s"><span className="dx-dot" style={{ background: '#E5484D' }} /><b>{v.pending_high}</b> high priority</span></div>
@@ -321,6 +328,47 @@ export function Dashboard() {
         </Band>
       )}
 
+      {fi.show && (
+        <Band acc="var(--fi)" label="Free issue material" title={<>Free issue<br />Material</>} q="Is customer-supplied material clearing on time?" big={fi.open} bl={`open lines · ${fi.lines} in total`}>
+          <Card span={3} title="Line pipeline" link={['Free issue lines', '/free-issues']}>
+            <div className="dx-stack" aria-label="Free issue lines by stage">{fi.pipeline.map((p, i) => p.count ? <span key={p.stage} title={`${p.stage}: ${p.count}`} style={{ width: `${(p.count / fiTotal) * 100}%`, background: PIPE_C[i] }} /> : null)}</div>
+            <ul className="dx-list">{fi.pipeline.map((p, i) => <li key={p.stage}><div className="n"><span className="dx-dot" style={{ background: PIPE_C[i] }} />{p.stage}</div><b className="num">{p.count}</b></li>)}</ul>
+          </Card>
+          <Card span={3} title="Clearance and documents">
+            <div className="dx-tiles">
+              <Tile v={fi.ready} l="arrived, not converted" c={fi.ready ? 'var(--bad)' : undefined} onClick={() => nav('/free-issues')} />
+              <Tile v={fi.in_clearance} l="clearances in progress" c="var(--prog)" />
+              <Tile v={fi.cleared_period} l={`cleared · ${period.toLowerCase()}`} c="var(--good)" />
+              <Tile v={fi.avg_days === null ? '—' : `${fi.avg_days}d`} l={fi.avg_days_prev === null ? 'avg days to clear' : `avg days · was ${fi.avg_days_prev}d`} />
+              <Tile v={`${fi.consignments.arrived}/${fi.consignments.total}`} l={`consignments arrived`} />
+              <Tile v={fi.missing_docs} l="lines missing documents" c={fi.missing_docs ? 'var(--warn)' : undefined} />
+            </div>
+          </Card>
+          <Card span={3} title="Cost to clear" extra={<span className="dx-muted">all time</span>}>
+            <div className="dx-tiles two" style={{ marginBottom: 10 }}>
+              <Tile v={fi.avg_cost_cleared === null ? '—' : aed(fi.avg_cost_cleared)} l="avg per cleared line" />
+              <Tile v={fi.cost_ratio === null ? '—' : `${(fi.cost_ratio * 100).toFixed(1)}%`} l="of invoice value (AED)" c={fi.cost_ratio !== null && fi.cost_ratio > 0.05 ? 'var(--warn)' : undefined} />
+            </div>
+            <Bars rows={fi.cost_by_customer} color="var(--fi)" />
+          </Card>
+          <Card span={3} title="Open lines by customer" extra={<span className="dx-muted">{fi.value_open.map((x) => money(x.currency, x.amount)).join(' · ') || 'no open value'}</span>}>
+            <Bars rows={fi.by_customer} color="var(--fi)" fmt={(n) => `${n}`} />
+            <div className="dx-ct" style={{ marginTop: 8 }}><h3>By agent</h3></div>
+            <Bars rows={fi.by_agent.slice(0, 3)} color="var(--neutral)" fmt={(n) => `${n}`} />
+          </Card>
+          {fi.active.length > 0 && <Card span={6} title="Free issue clearances in progress">
+            <ul className="dx-list">
+              {fi.active.map((c) => (
+                <li key={c.id} className="cl" onClick={() => nav(`/clearances/${c.id}`)}>
+                  <div><div className="n">{c.ref} · {c.po_number}{c.seq ? ` · C${c.seq}` : ''} · {c.vendor}</div><div className="m"><span className="dx-mini" style={{ '--prog': 'var(--fi)' } as CSSProperties}><i style={{ width: `${pct(c.done, c.total)}%` }} /></span>{c.done}/{c.total} steps · next: {c.next_activity ?? 'mark cleared'} · {aed(c.cost)} spent</div></div>
+                  <span className="dx-pill p-n">{Math.max(0, Math.floor((Date.now() - Date.parse(c.created_at)) / 864e5))}d open</span>
+                </li>
+              ))}
+            </ul>
+          </Card>}
+        </Band>
+      )}
+
       {ex.show && (
         <Band acc="var(--eff)" label="Export" title={<>Export<br />Shipments</>} q="Will every export ship on time?" big={v.open_sos} bl={`open SOs · ${aed(ex.value_open)}`}>
           <Card span={3} title="SO document status" link={['SO queue', '/sos']}>
@@ -357,12 +405,12 @@ export function Dashboard() {
       <Band acc="var(--fin)" label="Costs" title={<>Logistics<br />Costs</>} q="What are we spending, and where?" big={aed(co.period)} bl={`${co.lines} postings · ${period.toLowerCase()}`}>
         <Card span={4} title="Monthly cost · 6 months" link={['Reports', '/reports']}>
           <Trend rows={co.trend} />
-          <div className="dx-legend"><span style={{ '--c': 'var(--plan)' } as CSSProperties}><i />Import {aed(co.import)}</span><span style={{ '--c': 'var(--eff)' } as CSSProperties}><i />Export {aed(co.export)}</span></div>
+          <div className="dx-legend"><span style={{ '--c': 'var(--plan)' } as CSSProperties}><i />Import {aed(co.import)}</span><span style={{ '--c': 'var(--fi)' } as CSSProperties}><i />Free issue {aed(co.free_issue)}</span><span style={{ '--c': 'var(--eff)' } as CSSProperties}><i />Export {aed(co.export)}</span></div>
         </Card>
         <Card span={4} title="By project"><Bars rows={co.byProject} /></Card>
         <Card span={4} title="By payment account"><Bars rows={co.byAccount} color="var(--neutral)" /><div className="dx-ct" style={{ marginTop: 6 }}><h3>Top cost items</h3></div><Bars rows={co.byActivity.slice(0, 3)} color="var(--fin)" /></Card>
       </Band>
-      <p className="dx-note">Figures follow the filters at the top. Click any count, row or link to open the underlying POs, clearances or SOs. Your background and filters are remembered on this device.</p>
+      <p className="dx-note">Figures follow the filters at the top. Click any count, row or link to open the underlying POs, free issue lines, clearances or SOs. Your background and filters are remembered on this device.</p>
     </>,
   );
 }

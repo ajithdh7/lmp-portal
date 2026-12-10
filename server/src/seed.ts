@@ -225,6 +225,16 @@ export async function seedDemo(log = console.log) {
     await createActivities(db, 'IMPORT', { clearanceId: c5 });
     await record('clearance_id', c5, 1, 'done', 'DO-FI-551', 650);
     await record('clearance_id', c5, 2, 'na');
+    // A line already cleared, with its costs posted to the project.
+    const fi5 = await fi(['PRJ-07', 'ADNOC Offshore', 'CI-87905', 61200, 'AED', 'CIF', 'PL-87905', 'SET', 3, 'Genoa, IT', 'ADN-PO-5490', 'Gulf Clearing LLC'], 'Arrived', -12);
+    const c6 = (await one(`INSERT INTO clearances (ref, fi_id, assigned_to, created_by) VALUES ('tmp-' || gen_random_uuid(), $1, $2, $3) RETURNING id`, [fi5, customs, admin], db))!.id as number;
+    const c6ref = (await one(`UPDATE clearances SET ref = 'CLR-' || EXTRACT(YEAR FROM now())::int || '-' || lpad(id::text, 4, '0') WHERE id=$1 RETURNING ref`, [c6], db))!.ref as string;
+    await createActivities(db, 'IMPORT', { clearanceId: c6 });
+    for (const [seq, ref, amt] of [[1, 'DO-FI-498', 700], [3, 'BOE-FI-3310', 1850], [5, 'DPW-FI-772', 940], [6, 'TT-FI-1182', 2600]] as const) await record('clearance_id', c6, seq, 'done', ref, amt);
+    await record('clearance_id', c6, 2, 'na');
+    await record('clearance_id', c6, 4, 'na');
+    await postCosts(db, { direction: 'IMPORT', projectCode: 'PRJ-07', sourceRef: c6ref, orderNumber: 'FI-' + new Date().getFullYear() + '-' + String(fi5).padStart(4, '0'), clearanceId: c6, userId: customs });
+    await db.query(`UPDATE clearances SET status='Cleared', cleared_by=$1, cleared_at=now() - interval '5 days', created_at=now() - interval '9 days' WHERE id=$2`, [customs, c6]);
     await fi(['PRJ-05', 'Siemens Energy LLC', 'SE-INV-30418', 9800, 'EUR', 'FCA', '', 'BOX', 8, 'Erlangen, DE', '', 'DHL Global Forwarding'], 'Pending', null);
   });
   log(`demo data loaded; demo users jyothish/jeffrey/glorian/stephan@fabtech.ae use password ${password}`);

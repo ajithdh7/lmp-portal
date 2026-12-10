@@ -41,9 +41,9 @@ export async function postCosts(
   for (const a of acts) {
     if (a.status !== 'done' || !a.amount) continue;
     await db.query(
-      `INSERT INTO cost_postings (project_code, direction, source_ref, order_number, activity_id, activity_name, payment_account_id, amount, posted_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-      [opts.projectCode, opts.direction, opts.sourceRef, opts.orderNumber, a.id, a.name, a.payment_account_id, a.amount, opts.userId],
+      `INSERT INTO cost_postings (project_code, direction, source_ref, order_number, activity_id, activity_name, payment_account_id, amount, posted_by, free_issue)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, COALESCE((SELECT c.fi_id IS NOT NULL FROM clearances c WHERE c.id = $10), FALSE))`,
+      [opts.projectCode, opts.direction, opts.sourceRef, opts.orderNumber, a.id, a.name, a.payment_account_id, a.amount, opts.userId, opts.clearanceId ?? null],
     );
     total += a.amount;
   }

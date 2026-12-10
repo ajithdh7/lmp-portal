@@ -13,7 +13,7 @@ export const freeIssuesRouter = Router();
 export const FI_DOC_TYPES = ['Commercial Invoice', 'Packing List', 'Bill of Lading / AWB', 'Certificate of Origin', 'Delivery Note', 'Other'] as const;
 
 // One row per free issue line with its consignment and clearance roll-up (same rules as po_overview for POs).
-const FI_BASE = `SELECT f.*, (f.eta - CURRENT_DATE) AS days_to_eta, u.name AS created_by_name,
+export const FI_BASE = `SELECT f.*, (f.eta - CURRENT_DATE) AS days_to_eta, u.name AS created_by_name,
     cl.whole_clearance_id AS clearance_id, cl.whole_clearance_ref AS clearance_ref, cl.clearance_count, cl.cleared_count,
     cl.total_steps, cl.closed_steps, cl.total_cost, cs.consignment_count, cs.arrived_count, cs.consigned_qty,
     CASE

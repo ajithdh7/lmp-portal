@@ -698,7 +698,7 @@ describe('free issue material', () => {
     expect(clr.activities).toHaveLength(6);
     expect((await agents.customs.get('/api/clearances')).body.some((c: any) => c.id === clr.id && c.source === 'FI')).toBe(true);
     ov = (await agents.admin.get('/api/overview?period=all&project=PRJ-FI')).body;
-    expect(ov.pending.some((p: any) => p.ref === clr.ref && p.type === 'Clearance')).toBe(true);
+    expect(ov.pending.some((p: any) => p.ref === clr.ref && p.type === 'Free issue')).toBe(true);
 
     for (const a of clr.activities) await agents.customs.patch(`/api/activities/${a.id}`).field('status', 'done').field('reference', `FI-${a.seq}`).field('amount', '200');
     const done = await agents.customs.post(`/api/clearances/${clr.id}/complete`);
@@ -762,5 +762,32 @@ describe('free issue material', () => {
     expect(rep.lines.filter((l: any) => l.consignment === 1 && l.ref === k1.ref)).toHaveLength(6);
     expect(rep.lines.filter((l: any) => l.consignment === 2 && l.ref === k2.ref)).toHaveLength(6);
     expect(rep.rollup[0]).toMatchObject({ type: 'FI', order_number: fi.fi_number, total: 900, status: 'Cleared', clearances: 2 });
+  });
+
+  it('gives free issue its own dashboard band, function filter and report section', async () => {
+    const ov = (await agents.admin.get('/api/overview?period=all&trade=free_issue')).body;
+    expect(ov.import.show).toBe(false);
+    expect(ov.export.show).toBe(false);
+    expect(ov.clearance.show).toBe(true);
+    expect(ov.free_issue).toMatchObject({ show: true, lines: 2 });
+    expect(ov.free_issue.pipeline.find((p: any) => p.stage === 'Cleared').count).toBe(2);
+    expect(ov.free_issue.cost_by_customer.map((c: any) => c.label).sort()).toEqual(['ADNOC Offshore', 'DEWA']);
+    expect(ov.pending.every((p: any) => p.type === 'Free issue' || !/^PO-/.test(p.ref))).toBe(true);
+    expect(ov.costs.free_issue).toBe(2100);
+    expect(ov.costs.period).toBe(2100); // only free issue postings
+    const imp = (await agents.admin.get('/api/overview?period=all&trade=import')).body;
+    expect(imp.free_issue.show).toBe(false);
+    expect(imp.costs.import).toBe(imp.costs.period);
+
+    const rep = (await agents.finance.get('/api/reports/cost?direction=FREE_ISSUE')).body;
+    expect(rep.lines.length).toBe(18);
+    expect(rep.lines.every((l: any) => l.source === 'FI')).toBe(true);
+    expect(rep.kpis).toMatchObject({ total: 2100, free_issue: 2100, import: 0, export: 0, fis: 2 });
+    expect(rep.free_issue).toMatchObject({ lines: 2, partial: 1, consignments: 2, clearances: 3, cost: 2100 });
+    expect(rep.free_issue.rows.find((x: any) => x.customer === 'DEWA')).toMatchObject({ status: 'Cleared', cost: 900, consignments: 2 });
+    expect(rep.insights.some((i: any) => /Free issue material cost/.test(i.text))).toBe(true);
+    expect((await agents.finance.get('/api/reports/cost?direction=IMPORT')).body.lines.some((l: any) => l.source === 'FI')).toBe(false);
+    expect((await agents.finance.get('/api/reports/cost?direction=EXPORT')).body.free_issue).toBeNull();
+    expect((await agents.finance.get('/api/reports/cost.xlsx?direction=FREE_ISSUE')).status).toBe(200);
   });
 });

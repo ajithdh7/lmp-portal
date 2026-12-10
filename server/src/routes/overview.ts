@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { one, query } from '../db.js';
 import { followupsFor } from '../followup.js';
 import { exportFollowupsFor } from '../exportFollowup.js';
+import { FI_BASE } from './freeIssues.js';
 
 /** Dashboard v2: one filtered snapshot for the function bands, the pending work queue and notifications. */
 export const overviewRouter = Router();
@@ -12,7 +13,7 @@ const Q = z.object({
   project: z.string().trim().max(40).optional().default(''),
   officer: z.coerce.number().int().optional(),
   period: z.enum(Object.keys(PERIODS) as [keyof typeof PERIODS]).optional().default('month'),
-  trade: z.enum(['all', 'import', 'export']).optional().default('all'),
+  trade: z.enum(['all', 'import', 'export', 'free_issue']).optional().default('all'),
 });
 
 // Start and the equal-length previous window, so each figure can show its change.
@@ -45,7 +46,10 @@ overviewRouter.get('/', async (req, res) => {
   const clrWhere = `($1 = '' OR COALESCE(p.project_code, fi.project_code) = $1) AND ($2::int IS NULL OR p.logistics_officer_id = $2 OR (p.id IS NULL AND fi.created_by = $2))`;
   const fiWhere = `($1 = '' OR fi.project_code = $1) AND ($2::int IS NULL OR fi.created_by = $2)`;
   const costWhere = `($1 = '' OR c.project_code = $1)`;
-  const showImport = f.trade !== 'export', showExport = f.trade !== 'import';
+  const showImport = f.trade === 'all' || f.trade === 'import', showExport = f.trade === 'all' || f.trade === 'export';
+  const showFI = f.trade === 'all' || f.trade === 'free_issue', showClr = showImport || showFI;
+  // Clearances serve both POs and free issue lines; keep only the streams the Function filter asks for.
+  const clrSrc = showImport && showFI ? '' : showFI ? 'AND c.fi_id IS NOT NULL' : 'AND c.fi_id IS NULL';
 
   const [projects, officers] = await Promise.all([
     query(`SELECT DISTINCT project_code AS code FROM (SELECT project_code FROM purchase_orders UNION SELECT project_code FROM sales_orders UNION SELECT project_code FROM free_issues) x
@@ -65,18 +69,18 @@ overviewRouter.get('/', async (req, res) => {
   const incoterms: Record<string, number> = {};
   for (const p of open) { const k = (p.incoterms || 'Not set').toUpperCase(); incoterms[k] = (incoterms[k] ?? 0) + 1; }
 
-  const arrivals = showImport ? await query(`
+  const arrivals = showClr ? await query(`
     SELECT p.id, p.po_number, p.vendor, p.project_code, NULL::int AS seq, p.eta, p.vessel, p.bl_awb FROM purchase_orders p
-      WHERE ${poWhere} AND NOT p.is_partial AND p.ship_status <> 'Arrived' AND p.eta IS NOT NULL AND p.eta <= CURRENT_DATE + 14
+      WHERE ${showImport} AND ${poWhere} AND NOT p.is_partial AND p.ship_status <> 'Arrived' AND p.eta IS NOT NULL AND p.eta <= CURRENT_DATE + 14
     UNION ALL
     SELECT p.id, p.po_number, p.vendor, p.project_code, pc.seq, pc.eta, pc.vessel, pc.bl_awb FROM po_consignments pc JOIN purchase_orders p ON p.id = pc.po_id
-      WHERE ${poWhere} AND NOT pc.arrived AND pc.eta IS NOT NULL AND pc.eta <= CURRENT_DATE + 14
+      WHERE ${showImport} AND ${poWhere} AND NOT pc.arrived AND pc.eta IS NOT NULL AND pc.eta <= CURRENT_DATE + 14
     UNION ALL
     SELECT -fi.id, fi.fi_number, fi.customer, fi.project_code, NULL::int, fi.eta, '', fi.bl_awb FROM free_issues fi
-      WHERE ${fiWhere} AND NOT fi.is_partial AND fi.ship_status <> 'Arrived' AND fi.eta IS NOT NULL AND fi.eta <= CURRENT_DATE + 14
+      WHERE ${showFI} AND ${fiWhere} AND NOT fi.is_partial AND fi.ship_status <> 'Arrived' AND fi.eta IS NOT NULL AND fi.eta <= CURRENT_DATE + 14
     UNION ALL
     SELECT -fi.id, fi.fi_number, fi.customer, fi.project_code, fc.seq, fc.eta, fc.vessel, fc.bl_awb FROM fi_consignments fc JOIN free_issues fi ON fi.id = fc.fi_id
-      WHERE ${fiWhere} AND NOT fc.arrived AND fc.eta IS NOT NULL AND fc.eta <= CURRENT_DATE + 14
+      WHERE ${showFI} AND ${fiWhere} AND NOT fc.arrived AND fc.eta IS NOT NULL AND fc.eta <= CURRENT_DATE + 14
     ORDER BY eta LIMIT 8`, P) : [];
 
   const fu = await followupsFor(open.filter((p) => p.ship_status !== 'Arrived'));
@@ -102,43 +106,86 @@ overviewRouter.get('/', async (req, res) => {
   }
 
   // ---------- Clearance ----------
-  const clr = showImport ? await query(`
-    SELECT c.id, c.ref, c.status, c.created_at, c.cleared_at, COALESCE(p.po_number, fi.fi_number) AS po_number,
+  const clr = showClr ? await query(`
+    SELECT c.id, c.ref, c.status, c.created_at, c.cleared_at, c.fi_id, COALESCE(p.po_number, fi.fi_number) AS po_number,
       COALESCE(p.vendor, fi.customer) AS vendor, COALESCE(p.project_code, fi.project_code) AS project_code, COALESCE(pc.seq, fc.seq) AS seq,
       count(a.*)::int AS total, count(a.*) FILTER (WHERE a.status <> 'pending')::int AS done,
       COALESCE(sum(a.amount) FILTER (WHERE a.status = 'done'), 0)::float AS cost,
       (array_agg(a.name ORDER BY a.seq) FILTER (WHERE a.status = 'pending'))[1] AS next_activity
     FROM clearances c LEFT JOIN purchase_orders p ON p.id = c.po_id LEFT JOIN free_issues fi ON fi.id = c.fi_id
     LEFT JOIN po_consignments pc ON pc.id = c.consignment_id LEFT JOIN fi_consignments fc ON fc.id = c.fi_consignment_id LEFT JOIN activities a ON a.clearance_id = c.id
-    WHERE ${clrWhere} GROUP BY c.id, p.id, fi.id, pc.seq, fc.seq ORDER BY c.created_at`, P) : [];
+    WHERE ${clrWhere} ${clrSrc} GROUP BY c.id, p.id, fi.id, pc.seq, fc.seq ORDER BY c.created_at`, P) : [];
   const inProg = clr.filter((c) => c.status !== 'Cleared');
   const clearedIn = clr.filter((c) => c.cleared_at && c.cleared_at >= new Date(from));
   const clearedPrev = clr.filter((c) => c.cleared_at && c.cleared_at >= new Date(prev) && c.cleared_at < new Date(from));
   const avg = (xs: any[]) => xs.length ? Math.round(xs.reduce((s, c) => s + (c.cleared_at - c.created_at) / 864e5, 0) / xs.length * 10) / 10 : null;
-  const activityMix = showImport ? await query(`
+  const activityMix = showClr ? await query(`
     SELECT a.name, a.seq, count(*) FILTER (WHERE a.status = 'done')::int AS done, count(*) FILTER (WHERE a.status = 'na')::int AS na,
       count(*) FILTER (WHERE a.status = 'pending')::int AS pending
     FROM activities a JOIN clearances c ON c.id = a.clearance_id LEFT JOIN purchase_orders p ON p.id = c.po_id LEFT JOIN free_issues fi ON fi.id = c.fi_id
-    WHERE ${clrWhere} AND c.status <> 'Cleared' GROUP BY a.name, a.seq ORDER BY a.seq`, P) : [];
+    WHERE ${clrWhere} ${clrSrc} AND c.status <> 'Cleared' GROUP BY a.name, a.seq ORDER BY a.seq`, P) : [];
   for (const c of inProg) {
-    pending.push({ type: 'Clearance', owner: 'Customs', ref: c.ref, link: `/clearances/${c.id}`, party: c.vendor, project: c.project_code,
+    pending.push({ type: c.fi_id ? 'Free issue' : 'Clearance', owner: 'Customs', ref: c.ref, link: `/clearances/${c.id}`, party: c.vendor, project: c.project_code,
       stage: c.next_activity ? `Next: ${c.next_activity}` : 'Mark cleared', detail: `${c.po_number}${c.seq ? ` · C${c.seq}` : ''} · ${c.done}/${c.total} activities`,
       age: days(c.created_at), priority: (days(c.created_at) ?? 0) > 7 ? 'High' : 'Medium' });
   }
-  const readyToClear = showImport ? await query(`
+  const readyToClear = showClr ? await query(`
     SELECT p.id, p.po_number, p.vendor, p.project_code, NULL::int AS seq, p.updated_at AS since FROM purchase_orders p
-      WHERE ${poWhere} AND NOT p.is_partial AND p.ship_status = 'Arrived' AND NOT EXISTS (SELECT 1 FROM clearances c WHERE c.po_id = p.id)
+      WHERE ${showImport} AND ${poWhere} AND NOT p.is_partial AND p.ship_status = 'Arrived' AND NOT EXISTS (SELECT 1 FROM clearances c WHERE c.po_id = p.id)
     UNION ALL
     SELECT p.id, p.po_number, p.vendor, p.project_code, pc.seq, pc.arrived_at FROM po_consignments pc JOIN purchase_orders p ON p.id = pc.po_id
-      WHERE ${poWhere} AND p.is_partial AND pc.arrived AND NOT EXISTS (SELECT 1 FROM clearances c WHERE c.consignment_id = pc.id)
+      WHERE ${showImport} AND ${poWhere} AND p.is_partial AND pc.arrived AND NOT EXISTS (SELECT 1 FROM clearances c WHERE c.consignment_id = pc.id)
     UNION ALL
     SELECT -fi.id, fi.fi_number, fi.customer, fi.project_code, NULL::int, COALESCE(fi.arrived_at, fi.updated_at) FROM free_issues fi
-      WHERE ${fiWhere} AND NOT fi.is_partial AND fi.ship_status = 'Arrived' AND NOT EXISTS (SELECT 1 FROM clearances c WHERE c.fi_id = fi.id)
+      WHERE ${showFI} AND ${fiWhere} AND NOT fi.is_partial AND fi.ship_status = 'Arrived' AND NOT EXISTS (SELECT 1 FROM clearances c WHERE c.fi_id = fi.id)
     UNION ALL
     SELECT -fi.id, fi.fi_number, fi.customer, fi.project_code, fc.seq, fc.arrived_at FROM fi_consignments fc JOIN free_issues fi ON fi.id = fc.fi_id
-      WHERE ${fiWhere} AND fc.arrived AND NOT EXISTS (SELECT 1 FROM clearances c WHERE c.fi_consignment_id = fc.id)`, P) : [];
-  for (const r of readyToClear) pending.push({ type: 'Clearance', owner: 'Customs', ref: r.po_number + (r.seq ? ` · C${r.seq}` : ''), link: r.id < 0 ? `/free-issues/${-r.id}` : `/pos/${r.id}`, party: r.vendor,
+      WHERE ${showFI} AND ${fiWhere} AND fc.arrived AND NOT EXISTS (SELECT 1 FROM clearances c WHERE c.fi_consignment_id = fc.id)`, P) : [];
+  for (const r of readyToClear) pending.push({ type: r.id < 0 ? 'Free issue' : 'Clearance', owner: 'Customs', ref: r.po_number + (r.seq ? ` · C${r.seq}` : ''), link: r.id < 0 ? `/free-issues/${-r.id}` : `/pos/${r.id}`, party: r.vendor,
     project: r.project_code, stage: 'Convert to clearance', detail: 'Arrived, no clearance yet', age: days(r.since), priority: 'High' });
+
+  // ---------- Free issue material ----------
+  const fis = showFI ? await query(`SELECT x.*, (SELECT string_agg(DISTINCT d.doc_type, '|') FROM documents d WHERE d.fi_id = x.id) AS doc_types_have
+    FROM (${FI_BASE}) x WHERE ($1 = '' OR x.project_code = $1) AND ($2::int IS NULL OR x.created_by = $2) ORDER BY x.created_at DESC`, P) : [];
+  const fiStage = (x: any) => x.clearance_status === 'Cleared' ? 'Cleared' : x.clearance_count > 0 ? 'In clearance'
+    : x.ready_to_clear > 0 || x.ship_status === 'Arrived' ? 'Arrived' : x.ship_status === 'Pending' ? 'Awaiting dispatch' : 'In transit';
+  const fiOpen = fis.filter((x) => x.clearance_status !== 'Cleared');
+  const REQ = ['Commercial Invoice', 'Packing List', 'Bill of Lading / AWB'];
+  const missing = (x: any) => REQ.filter((t) => !String(x.doc_types_have ?? '').split('|').includes(t));
+  const fiValue: Record<string, number> = {};
+  for (const x of fiOpen) fiValue[x.currency] = (fiValue[x.currency] ?? 0) + Number(x.invoice_amount);
+  const tally = (rows: any[], key: (x: any) => string, val: (x: any) => number = () => 1) => {
+    const m = new Map<string, number>();
+    for (const x of rows) m.set(key(x) || 'Not set', (m.get(key(x) || 'Not set') ?? 0) + val(x));
+    return [...m].map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value).slice(0, 6);
+  };
+  const fiCleared = fis.filter((x) => x.clearance_status === 'Cleared');
+  const aedCleared = fiCleared.filter((x) => x.currency === 'AED' && Number(x.invoice_amount) > 0);
+  const fiClr = clr.filter((c) => c.fi_id);
+  const fiClearedIn = fiClr.filter((c) => c.cleared_at && c.cleared_at >= new Date(from));
+  const fiClearedPrev = fiClr.filter((c) => c.cleared_at && c.cleared_at >= new Date(prev) && c.cleared_at < new Date(from));
+  for (const x of fiOpen) {
+    const miss = missing(x);
+    if (miss.length && (x.ready_to_clear > 0 || x.clearance_count > 0)) pending.push({ type: 'Free issue', owner: 'Logistics', ref: x.fi_number, link: `/free-issues/${x.id}`, party: x.customer,
+      project: x.project_code, stage: 'Attach documents', detail: `Missing ${miss.join(', ')}`, age: days(x.created_at), priority: 'Medium' });
+  }
+  const freeIssue = {
+    show: showFI,
+    lines: fis.length, open: fiOpen.length, partial: fiOpen.filter((x) => x.is_partial).length,
+    pipeline: ['Awaiting dispatch', 'In transit', 'Arrived', 'In clearance', 'Cleared'].map((st) => ({ stage: st, count: fis.filter((x) => fiStage(x) === st).length })),
+    consignments: { total: fiOpen.reduce((t, x) => t + x.consignment_count, 0), arrived: fiOpen.reduce((t, x) => t + x.arrived_count, 0) },
+    ready: fiOpen.reduce((t, x) => t + Number(x.ready_to_clear), 0),
+    in_clearance: fiClr.filter((c) => c.status !== 'Cleared').length,
+    cleared_period: fiClearedIn.length, avg_days: avg(fiClearedIn), avg_days_prev: avg(fiClearedPrev),
+    missing_docs: fiOpen.filter((x) => missing(x).length).length,
+    value_open: Object.entries(fiValue).map(([currency, amount]) => ({ currency, amount })).sort((a, b) => b.amount - a.amount),
+    by_customer: tally(fiOpen, (x) => x.customer),
+    by_agent: tally(fiOpen, (x) => x.agent_name),
+    cost_by_customer: tally(fis.filter((x) => x.total_cost > 0), (x) => x.customer, (x) => x.total_cost),
+    avg_cost_cleared: fiCleared.length ? fiCleared.reduce((t, x) => t + x.total_cost, 0) / fiCleared.length : null,
+    cost_ratio: aedCleared.length ? aedCleared.reduce((t, x) => t + x.total_cost, 0) / aedCleared.reduce((t, x) => t + Number(x.invoice_amount), 0) : null,
+    active: fiClr.filter((c) => c.status !== 'Cleared').slice(0, 5),
+  };
 
   // ---------- Export ----------
   const sos = showExport ? await query(`
@@ -193,11 +240,12 @@ overviewRouter.get('/', async (req, res) => {
     FROM activities a JOIN sales_orders s ON s.id = a.so_id WHERE ${soWhere} AND s.doc_status <> 'Completed' GROUP BY a.name, a.seq ORDER BY a.seq`, [f.project]) : [];
 
   // ---------- Costs ----------
-  const dir = f.trade === 'import' ? `AND c.direction = 'IMPORT'` : f.trade === 'export' ? `AND c.direction = 'EXPORT'` : '';
+  const dir = f.trade === 'import' ? `AND c.direction = 'IMPORT' AND NOT c.free_issue` : f.trade === 'export' ? `AND c.direction = 'EXPORT'` : f.trade === 'free_issue' ? 'AND c.free_issue' : '';
   const cost = await one(`SELECT
       COALESCE(sum(amount) FILTER (WHERE posted_at >= $2), 0)::float AS period,
       COALESCE(sum(amount) FILTER (WHERE posted_at >= $3 AND posted_at < $2), 0)::float AS prev,
-      COALESCE(sum(amount) FILTER (WHERE posted_at >= $2 AND direction = 'IMPORT'), 0)::float AS import,
+      COALESCE(sum(amount) FILTER (WHERE posted_at >= $2 AND direction = 'IMPORT' AND NOT free_issue), 0)::float AS import,
+      COALESCE(sum(amount) FILTER (WHERE posted_at >= $2 AND free_issue), 0)::float AS free_issue,
       COALESCE(sum(amount) FILTER (WHERE posted_at >= $2 AND direction = 'EXPORT'), 0)::float AS export,
       count(*) FILTER (WHERE posted_at >= $2)::int AS lines
     FROM cost_postings c WHERE ${costWhere} ${dir}`, [f.project, from, prev]);
@@ -208,7 +256,8 @@ overviewRouter.get('/', async (req, res) => {
   const byActivity = await query(`SELECT activity_name AS label, sum(amount)::float AS value FROM cost_postings c
     WHERE ${costWhere} ${dir} AND posted_at >= $2 GROUP BY 1 ORDER BY 2 DESC LIMIT 6`, [f.project, from]);
   const trend = await query(`SELECT to_char(m, 'Mon') AS label, to_char(m, 'YYYY-MM') AS key,
-      COALESCE((SELECT sum(amount) FROM cost_postings c WHERE ${costWhere} ${dir} AND direction = 'IMPORT' AND date_trunc('month', posted_at) = m), 0)::float AS import,
+      COALESCE((SELECT sum(amount) FROM cost_postings c WHERE ${costWhere} ${dir} AND direction = 'IMPORT' AND NOT free_issue AND date_trunc('month', posted_at) = m), 0)::float AS import,
+      COALESCE((SELECT sum(amount) FROM cost_postings c WHERE ${costWhere} ${dir} AND free_issue AND date_trunc('month', posted_at) = m), 0)::float AS free_issue,
       COALESCE((SELECT sum(amount) FROM cost_postings c WHERE ${costWhere} ${dir} AND direction = 'EXPORT' AND date_trunc('month', posted_at) = m), 0)::float AS export
     FROM generate_series(date_trunc('month', now()) - interval '5 months', date_trunc('month', now()), interval '1 month') m ORDER BY m`, [f.project]);
 
@@ -225,12 +274,14 @@ overviewRouter.get('/', async (req, res) => {
       open_pos: open.length, partial_pos: open.filter((p) => p.is_partial).length,
       in_transit: pipeline[1].count, arriving_14d: arrivals.length,
       clearances_in_progress: inProg.length, cleared_period: clearedIn.length, cleared_prev: clearedPrev.length,
+      open_fi: freeIssue.open, fi_ready: freeIssue.ready,
       open_sos: soOpen.length, sos_due_7d: soOpen.filter((s) => s.days_left !== null && s.days_left <= 7).length,
       cost_period: cost!.period, cost_prev: cost!.prev,
       pending: pending.length, pending_high: pending.filter((p) => p.priority === 'High').length,
     },
     import: { pipeline, incoterms: Object.entries(incoterms).map(([code, count]) => ({ code, count })).sort((a, b) => b.count - a.count), arrivals, followup: fuCounts, show: showImport },
-    clearance: { in_progress: inProg.slice(0, 6), activity_mix: activityMix, avg_days: avg(clearedIn), avg_days_prev: avg(clearedPrev), cleared_period: clearedIn.length, ready: readyToClear.length, show: showImport },
+    clearance: { in_progress: inProg.slice(0, 6), activity_mix: activityMix, avg_days: avg(clearedIn), avg_days_prev: avg(clearedPrev), cleared_period: clearedIn.length, ready: readyToClear.length, show: showClr },
+    free_issue: freeIssue,
     export: { status: soStatus, due: soOpen.filter((s) => s.ship_date).slice(0, 5), activity_mix: exportMix, value_open: soOpen.reduce((s, x) => s + Number(x.value || 0), 0), followup: exFu, show: showExport },
     costs: { ...cost, byProject, byAccount, byActivity, trend },
     pending,

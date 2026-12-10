@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { query, one } from '../db.js';
-import { CostFilters, report, workbook } from '../costReport.js';
+import { CostFilters, report, tradeOf, workbook } from '../costReport.js';
 
 export const reportsRouter = Router();
 
@@ -131,8 +131,8 @@ reportsRouter.get('/rollup.csv', async (req, res) => {
 
 reportsRouter.get('/lines.csv', async (req, res) => {
   const data = await report(CostFilters.parse(req.query));
-  const header = ['Paid on', 'Direction', 'PO / SO', 'Vendor / customer', 'Project', 'Incoterm', 'Consignment', 'Clearance / export ref', 'Cost category', 'Activity', 'Payment account', 'Reference', 'Amount (AED)', 'Posted'];
-  const rows = data.lines.map((l) => [l.date, l.direction, l.order_number, l.partner, l.project, l.incoterm, l.consignment ?? '', l.ref, l.category, l.activity, l.account, l.reference, l.amount.toFixed(2), l.posted ? 'Yes' : 'No']);
+  const header = ['Paid on', 'Function', 'PO / SO / FI', 'Vendor / customer', 'Project', 'Incoterm', 'Consignment', 'Clearance / export ref', 'Cost category', 'Activity', 'Payment account', 'Reference', 'Amount (AED)', 'Posted'];
+  const rows = data.lines.map((l) => [l.date, tradeOf(l), l.order_number, l.partner, l.project, l.incoterm, l.consignment ?? '', l.ref, l.category, l.activity, l.account, l.reference, l.amount.toFixed(2), l.posted ? 'Yes' : 'No']);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="LMP_cost_lines_${stamp()}.csv"`);
   res.send('\ufeff' + [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\n') + '\n');
