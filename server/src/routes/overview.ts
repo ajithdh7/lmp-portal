@@ -73,7 +73,10 @@ overviewRouter.get('/', async (req, res) => {
       WHERE ${poWhere} AND NOT pc.arrived AND pc.eta IS NOT NULL AND pc.eta <= CURRENT_DATE + 14
     UNION ALL
     SELECT -fi.id, fi.fi_number, fi.customer, fi.project_code, NULL::int, fi.eta, '', fi.bl_awb FROM free_issues fi
-      WHERE ${fiWhere} AND fi.ship_status <> 'Arrived' AND fi.eta IS NOT NULL AND fi.eta <= CURRENT_DATE + 14
+      WHERE ${fiWhere} AND NOT fi.is_partial AND fi.ship_status <> 'Arrived' AND fi.eta IS NOT NULL AND fi.eta <= CURRENT_DATE + 14
+    UNION ALL
+    SELECT -fi.id, fi.fi_number, fi.customer, fi.project_code, fc.seq, fc.eta, fc.vessel, fc.bl_awb FROM fi_consignments fc JOIN free_issues fi ON fi.id = fc.fi_id
+      WHERE ${fiWhere} AND NOT fc.arrived AND fc.eta IS NOT NULL AND fc.eta <= CURRENT_DATE + 14
     ORDER BY eta LIMIT 8`, P) : [];
 
   const fu = await followupsFor(open.filter((p) => p.ship_status !== 'Arrived'));
@@ -101,13 +104,13 @@ overviewRouter.get('/', async (req, res) => {
   // ---------- Clearance ----------
   const clr = showImport ? await query(`
     SELECT c.id, c.ref, c.status, c.created_at, c.cleared_at, COALESCE(p.po_number, fi.fi_number) AS po_number,
-      COALESCE(p.vendor, fi.customer) AS vendor, COALESCE(p.project_code, fi.project_code) AS project_code, pc.seq,
+      COALESCE(p.vendor, fi.customer) AS vendor, COALESCE(p.project_code, fi.project_code) AS project_code, COALESCE(pc.seq, fc.seq) AS seq,
       count(a.*)::int AS total, count(a.*) FILTER (WHERE a.status <> 'pending')::int AS done,
       COALESCE(sum(a.amount) FILTER (WHERE a.status = 'done'), 0)::float AS cost,
       (array_agg(a.name ORDER BY a.seq) FILTER (WHERE a.status = 'pending'))[1] AS next_activity
     FROM clearances c LEFT JOIN purchase_orders p ON p.id = c.po_id LEFT JOIN free_issues fi ON fi.id = c.fi_id
-    LEFT JOIN po_consignments pc ON pc.id = c.consignment_id LEFT JOIN activities a ON a.clearance_id = c.id
-    WHERE ${clrWhere} GROUP BY c.id, p.id, fi.id, pc.seq ORDER BY c.created_at`, P) : [];
+    LEFT JOIN po_consignments pc ON pc.id = c.consignment_id LEFT JOIN fi_consignments fc ON fc.id = c.fi_consignment_id LEFT JOIN activities a ON a.clearance_id = c.id
+    WHERE ${clrWhere} GROUP BY c.id, p.id, fi.id, pc.seq, fc.seq ORDER BY c.created_at`, P) : [];
   const inProg = clr.filter((c) => c.status !== 'Cleared');
   const clearedIn = clr.filter((c) => c.cleared_at && c.cleared_at >= new Date(from));
   const clearedPrev = clr.filter((c) => c.cleared_at && c.cleared_at >= new Date(prev) && c.cleared_at < new Date(from));
@@ -130,7 +133,10 @@ overviewRouter.get('/', async (req, res) => {
       WHERE ${poWhere} AND p.is_partial AND pc.arrived AND NOT EXISTS (SELECT 1 FROM clearances c WHERE c.consignment_id = pc.id)
     UNION ALL
     SELECT -fi.id, fi.fi_number, fi.customer, fi.project_code, NULL::int, COALESCE(fi.arrived_at, fi.updated_at) FROM free_issues fi
-      WHERE ${fiWhere} AND fi.ship_status = 'Arrived' AND NOT EXISTS (SELECT 1 FROM clearances c WHERE c.fi_id = fi.id)`, P) : [];
+      WHERE ${fiWhere} AND NOT fi.is_partial AND fi.ship_status = 'Arrived' AND NOT EXISTS (SELECT 1 FROM clearances c WHERE c.fi_id = fi.id)
+    UNION ALL
+    SELECT -fi.id, fi.fi_number, fi.customer, fi.project_code, fc.seq, fc.arrived_at FROM fi_consignments fc JOIN free_issues fi ON fi.id = fc.fi_id
+      WHERE ${fiWhere} AND fc.arrived AND NOT EXISTS (SELECT 1 FROM clearances c WHERE c.fi_consignment_id = fc.id)`, P) : [];
   for (const r of readyToClear) pending.push({ type: 'Clearance', owner: 'Customs', ref: r.po_number + (r.seq ? ` · C${r.seq}` : ''), link: r.id < 0 ? `/free-issues/${-r.id}` : `/pos/${r.id}`, party: r.vendor,
     project: r.project_code, stage: 'Convert to clearance', detail: 'Arrived, no clearance yet', age: days(r.since), priority: 'High' });
 

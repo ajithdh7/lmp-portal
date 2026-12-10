@@ -713,4 +713,54 @@ describe('free issue material', () => {
     expect(rep.lines.every((l: any) => l.source === 'FI' && l.direction === 'IMPORT' && l.order_number === fi.fi_number && l.posted)).toBe(true);
     expect(rep.rollup?.[0] ?? rep.orders?.[0]).toMatchObject({ type: 'FI', order_number: fi.fi_number, total: 1200, status: 'Cleared' });
   });
+
+  it('ships a line in consignments, clears each one separately and rolls everything up to the FI number', async () => {
+    const line = { project_code: 'PRJ-FC', customer: 'DEWA', invoice_ref: 'INV-FC-1', invoice_amount: 90000, uom: 'EA', quantity: 30 };
+    const fi = (await agents.logistics.post('/api/free-issues').send(line)).body;
+    expect((await agents.logistics.post(`/api/free-issues/${fi.id}/consignments`).send({ quantity: 31 })).status).toBe(400); // more than the line
+    let r = (await agents.logistics.post(`/api/free-issues/${fi.id}/consignments`).send({ quantity: 18, bl_awb: 'BL-C1', eta: '2026-12-01' })).body;
+    r = (await agents.logistics.post(`/api/free-issues/${fi.id}/consignments`).send({ quantity: 12, bl_awb: 'BL-C2' })).body;
+    expect(r).toMatchObject({ is_partial: true, ship_status: 'In Transit', consignment_count: 2, consigned_qty: 30 });
+    expect((await agents.logistics.post(`/api/free-issues/${fi.id}/consignments`).send({ quantity: 1 })).status).toBe(400); // fully allocated
+    const [c1, c2] = r.consignments;
+    expect((await agents.logistics.patch(`/api/free-issues/${fi.id}`).send({ ship_status: 'Arrived' })).status).toBe(400); // per consignment now
+    expect((await agents.customs.post(`/api/free-issues/${fi.id}/clearance`)).status).toBe(400); // must name a consignment
+    expect((await agents.customs.post(`/api/free-issues/${fi.id}/clearance`).send({ consignment_id: c1.id })).status).toBe(400); // not arrived
+
+    r = (await agents.logistics.patch(`/api/free-issues/${fi.id}/consignments/${c1.id}`).send({ arrived: true })).body;
+    expect(r).toMatchObject({ ship_status: 'Partial', ready_to_clear: 1 });
+    expect(r.consignments[0]).toMatchObject({ bl_awb: 'BL-C1', quantity: 18, arrived: true });
+    const ov = (await agents.admin.get('/api/overview?period=all&project=PRJ-FC')).body;
+    expect(ov.pending.some((p: any) => p.ref === `${fi.fi_number} · C1` && p.stage === 'Convert to clearance')).toBe(true);
+    const k1 = (await agents.customs.post(`/api/free-issues/${fi.id}/clearance`).send({ consignment_id: c1.id })).body;
+    expect(k1.consignment_seq).toBe(1);
+    expect((await agents.customs.post(`/api/free-issues/${fi.id}/clearance`).send({ consignment_id: c1.id })).status).toBe(409);
+    expect((await agents.logistics.patch(`/api/free-issues/${fi.id}/consignments/${c1.id}`).send({ arrived: false })).status).toBe(409);
+    expect((await agents.logistics.delete(`/api/free-issues/${fi.id}/consignments/${c1.id}`)).status).toBe(409);
+
+    await agents.logistics.patch(`/api/free-issues/${fi.id}/consignments/${c2.id}`).send({ arrived: true });
+    const k2 = (await agents.customs.post(`/api/free-issues/${fi.id}/clearance`).send({ consignment_id: c2.id })).body;
+    const clr2 = (await agents.customs.get(`/api/clearances/${k2.id}`)).body;
+    expect(clr2).toMatchObject({ source: 'FI', consignment_seq: 2, consignment_total: 2, bl_awb: 'BL-C2', consignment_qty: 12 });
+    expect(clr2.siblings.map((x: any) => x.ref)).toEqual([k1.ref]);
+
+    // Clear consignment 1 only: Partially Cleared. Then consignment 2: Cleared, with costs per consignment on the report.
+    const finish = async (cid: number, amt: string) => {
+      const c = (await agents.customs.get(`/api/clearances/${cid}`)).body;
+      for (const a of c.activities) await agents.customs.patch(`/api/activities/${a.id}`).field('status', 'done').field('reference', `R-${a.seq}`).field('amount', amt);
+      expect((await agents.customs.post(`/api/clearances/${cid}/complete`)).status).toBe(200);
+    };
+    await finish(k1.id, '100');
+    r = (await agents.logistics.get(`/api/free-issues/${fi.id}`)).body;
+    expect(r).toMatchObject({ clearance_status: 'Partially Cleared', clearance_count: 2, cleared_count: 1, total_cost: 600, total_steps: 12, closed_steps: 6 });
+    expect(r.clearances.map((c: any) => [c.consignment_seq, c.ref, c.status])).toEqual([[1, k1.ref, 'Cleared'], [2, k2.ref, 'In Progress']]);
+    await finish(k2.id, '50');
+    r = (await agents.logistics.get(`/api/free-issues/${fi.id}`)).body;
+    expect(r).toMatchObject({ clearance_status: 'Cleared', total_cost: 900 });
+    expect((await agents.logistics.patch(`/api/free-issues/${fi.id}`).send({ customer: 'X' })).status).toBe(409);
+    const rep = (await agents.finance.get('/api/reports/cost?project=PRJ-FC')).body;
+    expect(rep.lines.filter((l: any) => l.consignment === 1 && l.ref === k1.ref)).toHaveLength(6);
+    expect(rep.lines.filter((l: any) => l.consignment === 2 && l.ref === k2.ref)).toHaveLength(6);
+    expect(rep.rollup[0]).toMatchObject({ type: 'FI', order_number: fi.fi_number, total: 900, status: 'Cleared', clearances: 2 });
+  });
 });

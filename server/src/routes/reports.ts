@@ -66,9 +66,9 @@ reportsRouter.get('/summary', async (req, res) => {
             (SELECT COALESCE(sum(amount),0) FROM activities a WHERE a.so_id = s.id AND a.status='done')
        FROM sales_orders s WHERE EXISTS (SELECT 1 FROM activities a WHERE a.so_id = s.id)
      UNION ALL
-     SELECT 'Import', c.id, c.ref, fi.fi_number || ' · free issue', fi.customer, fi.project_code, c.status,
+     SELECT 'Import', c.id, c.ref, fi.fi_number || CASE WHEN fc.seq IS NULL THEN '' ELSE ' · consignment ' || fc.seq END || ' · free issue', fi.customer, fi.project_code, c.status,
             (SELECT COALESCE(sum(amount),0) FROM activities a WHERE a.clearance_id = c.id AND a.status='done')
-       FROM clearances c JOIN free_issues fi ON fi.id = c.fi_id
+       FROM clearances c JOIN free_issues fi ON fi.id = c.fi_id LEFT JOIN fi_consignments fc ON fc.id = c.fi_consignment_id
      ORDER BY 1, 3`,
   );
   res.json({ totals: { ...totals, avg_days_to_clear: avg?.avg_days_to_clear ?? null }, byProject, byAccount, byActivity, records });
@@ -84,7 +84,8 @@ reportsRouter.get('/postings.csv', async (req, res) => {
   const { sql, params } = filters(req.query);
   const rows = await query(
     `SELECT cp.posted_at::date AS posted_on, cp.project_code, cp.direction, cp.order_number,
-            COALESCE((SELECT 'Consignment ' || pc.seq FROM clearances c JOIN po_consignments pc ON pc.id = c.consignment_id WHERE c.ref = cp.source_ref), '') AS consignment,
+            COALESCE((SELECT 'Consignment ' || COALESCE(pc.seq, fc.seq) FROM clearances c LEFT JOIN po_consignments pc ON pc.id = c.consignment_id
+              LEFT JOIN fi_consignments fc ON fc.id = c.fi_consignment_id WHERE c.ref = cp.source_ref AND COALESCE(pc.seq, fc.seq) IS NOT NULL), '') AS consignment,
             cp.source_ref, cp.activity_name,
             COALESCE(pa.name,'') AS payment_account, a.reference, a.paid_on, cp.amount, u.name AS posted_by
      FROM cost_postings cp

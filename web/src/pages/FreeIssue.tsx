@@ -4,7 +4,8 @@ import { api, fileUrl } from '../api';
 import { useAuth } from '../auth';
 import { Documents } from '../components/Documents';
 import { Alert, Badge, DaysLeft, Field, fmtDate, Loading, Modal, Progress, ShipBadge, StatusBadge, pct, useAction, useApi, usePage, useToast } from '../components/ui';
-import type { FreeIssue } from '../types';
+import type { FIConsignment, FreeIssue } from '../types';
+import { Link } from 'react-router';
 
 const DOC_TYPES = ['Commercial Invoice', 'Packing List', 'Bill of Lading / AWB', 'Certificate of Origin', 'Delivery Note', 'Other'];
 const INCOTERMS = ['', 'EXW', 'FCA', 'FAS', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP'];
@@ -66,11 +67,17 @@ async function attach(id: number, type: string, f: File) {
 }
 
 function ClearanceCell({ f }: { f: FreeIssue }) {
-  if (!f.clearance_id) return f.ship_status === 'Arrived' ? <Badge c="bw" icon="ti-alert-circle">Ready to clear</Badge> : <StatusBadge s="Not Started" />;
-  return <div className="row" style={{ gap: 6 }}><StatusBadge s={f.clearance_status} /><span className="small muted">{f.closed_steps}/{f.total_steps}</span></div>;
+  const ready = f.ready_to_clear > 0 && <Badge c="bw" icon="ti-alert-circle">{f.is_partial ? `${f.ready_to_clear} ready to clear` : 'Ready to clear'}</Badge>;
+  if (!f.clearance_count) return ready || <StatusBadge s="Not Started" />;
+  return (
+    <div>
+      <div className="row" style={{ gap: 6 }}><StatusBadge s={f.clearance_status} /><span className="small muted">{f.closed_steps}/{f.total_steps}</span></div>
+      {(f.is_partial || ready) && <div className="small muted" style={{ marginTop: 3 }}>{f.is_partial ? `${f.cleared_count}/${f.consignment_count} consignments cleared` : ''} {ready}</div>}
+    </div>
+  );
 }
 
-const FILTERS = [['all', 'All lines'], ['open', 'Open (not cleared)'], ['arrived', 'Arrived, no clearance']] as const;
+const FILTERS = [['all', 'All lines'], ['open', 'Open (not cleared)'], ['partial', 'In consignments'], ['arrived', 'Arrived, no clearance']] as const;
 
 export function FIList() {
   const nav = useNavigate();
@@ -85,7 +92,7 @@ export function FIList() {
   const { busy, run } = useAction();
   const all = useApi<FreeIssue[]>('/free-issues');
   const { data, error, reload } = useApi<FreeIssue[]>(`/free-issues?filter=${filter}&q=${encodeURIComponent(q)}`);
-  const count = (k: string) => all.data?.filter((f) => k === 'all' ? true : k === 'open' ? f.clearance_status !== 'Cleared' : f.ship_status === 'Arrived' && !f.clearance_id).length ?? '…';
+  const count = (k: string) => all.data?.filter((f) => k === 'all' ? true : k === 'open' ? f.clearance_status !== 'Cleared' : k === 'partial' ? f.is_partial : f.ready_to_clear > 0).length ?? '…';
   const refresh = () => { reload(); all.reload(); };
 
   usePage('Import — Free issue material', can('shipment:update')
@@ -132,7 +139,7 @@ export function FIList() {
                       <i className="ti ti-paperclip" />{f.doc_count || ''}
                     </button>
                   </td>
-                  <td><ShipBadge s={f.ship_status} /></td>
+                  <td><ShipBadge s={f.ship_status} />{f.is_partial && <div className="small muted" style={{ marginTop: 3 }}>{f.arrived_count}/{f.consignment_count} consignments arrived</div>}</td>
                   <td><ClearanceCell f={f} /></td>
                 </tr>
               ))}
@@ -180,12 +187,26 @@ export function FIDetail() {
   const { data: f, setData, error } = useApi<FreeIssue>(`/free-issues/${id}`);
   const [edit, setEdit] = useState<Draft | null>(null);
   const [ship, setShip] = useState<{ ship_status: string; bl_awb: string; eta: string } | null>(null);
+  const [cons, setCons] = useState<(Partial<Omit<FIConsignment, 'quantity'>> & { quantity?: string | number | null }) | null>(null);
   const { busy, run } = useAction();
   const locked = f?.clearance_status === 'Cleared';
 
-  const convert = async () => {
-    const r = await run(() => api.post<{ id: number; ref: string }>(`/free-issues/${id}/clearance`), (r) => `✓ Clearance ${r.ref} created`);
+  const convert = async (c?: FIConsignment) => {
+    const r = await run(() => api.post<{ id: number; ref: string }>(`/free-issues/${id}/clearance`, c ? { consignment_id: c.id } : {}),
+      (r) => `✓ Clearance ${r.ref} created${c ? ` for consignment ${c.seq}` : ''}`);
     if (r) nav(`/clearances/${r.id}`);
+  };
+  const patchCons = async (c: FIConsignment, body: object, msg: string) => {
+    const r = await run(() => api.patch<FreeIssue>(`/free-issues/${id}/consignments/${c.id}`, body), msg);
+    if (r) setData(r);
+  };
+  const saveCons = async () => {
+    if (!cons) return;
+    const body = { quantity: cons.quantity === '' || cons.quantity == null ? null : Number(cons.quantity), bl_awb: cons.bl_awb ?? '', vessel: cons.vessel ?? '',
+      etd: cons.etd?.slice(0, 10) ?? '', eta: cons.eta?.slice(0, 10) ?? '', weight: cons.weight ?? '' };
+    const r = await run(() => (cons.id ? api.patch<FreeIssue>(`/free-issues/${id}/consignments/${cons.id}`, body) : api.post<FreeIssue>(`/free-issues/${id}/consignments`, body)),
+      cons.id ? '✓ Consignment updated' : '✓ Consignment added');
+    if (r) { setData(r); setCons(null); }
   };
   const markArrived = async () => {
     const r = await run(() => api.patch<FreeIssue>(`/free-issues/${id}`, { ship_status: 'Arrived' }), '✓ Marked as arrived');
@@ -193,9 +214,9 @@ export function FIDetail() {
   };
 
   usePage(f ? `Free issue ${f.fi_number}` : 'Free issue', <>
-    {f && !f.clearance_id && f.ship_status !== 'Arrived' && can('shipment:update') && <button className="btn btn-sm" disabled={busy} onClick={markArrived}><i className="ti ti-circle-check" />Mark as arrived</button>}
-    {f && !f.clearance_id && can('clearance:create') && (
-      <button className="btn btn-p btn-sm" disabled={busy || f.ship_status !== 'Arrived'} title={f.ship_status === 'Arrived' ? '' : 'Mark the material as arrived first'} onClick={convert}><i className="ti ti-file-check" />Convert to clearance</button>
+    {f && !f.is_partial && !f.clearance_id && f.ship_status !== 'Arrived' && can('shipment:update') && <button className="btn btn-sm" disabled={busy} onClick={markArrived}><i className="ti ti-circle-check" />Mark as arrived</button>}
+    {f && !f.is_partial && !f.clearance_id && can('clearance:create') && (
+      <button className="btn btn-p btn-sm" disabled={busy || f.ship_status !== 'Arrived'} title={f.ship_status === 'Arrived' ? '' : 'Mark the material as arrived first'} onClick={() => convert()}><i className="ti ti-file-check" />Convert to clearance</button>
     )}
     {f?.clearance_id && <button className="btn btn-sm" onClick={() => nav(`/clearances/${f.clearance_id}`)}><i className="ti ti-file-check" />Open clearance {f.clearance_ref}</button>}
   </>, [f, busy]);
@@ -214,8 +235,8 @@ export function FIDetail() {
         <div><div className="lbl">Free issue no.</div><div className="val" style={{ fontSize: 15, fontWeight: 700, color: 'var(--accent)' }}>{f.fi_number}</div></div>
         <div><div className="lbl">Customer</div><div className="val">{f.customer}</div></div>
         <div><div className="lbl">Shipment</div><div className="val"><ShipBadge s={f.ship_status} /></div></div>
-        <div><div className="lbl">Clearance</div><div className="val">{f.clearance_id ? <a className="link" onClick={() => nav(`/clearances/${f.clearance_id}`)}>{f.clearance_ref}</a> : '—'} <StatusBadge s={f.clearance_status} /></div></div>
-        {f.clearance_id && (
+        <div><div className="lbl">Clearance</div><div className="val">{f.clearance_id ? <a className="link" onClick={() => nav(`/clearances/${f.clearance_id}`)}>{f.clearance_ref}</a> : f.clearance_count ? `${f.clearance_count} clearance${f.clearance_count > 1 ? 's' : ''}` : '—'} <StatusBadge s={f.clearance_status} /></div></div>
+        {f.clearance_count > 0 && (
           <div style={{ marginLeft: 'auto', textAlign: 'right' }}>
             <div className="small muted" style={{ fontWeight: 600, marginBottom: 5 }}>{f.closed_steps} of {f.total_steps} clearance steps · {money(f.total_cost)}</div>
             <Progress value={pct(f.closed_steps, f.total_steps)} width={200} />
@@ -223,8 +244,9 @@ export function FIDetail() {
         )}
       </div>
 
-      {!f.clearance_id && f.ship_status === 'Arrived' && <Alert tone="w" icon="ti-alert-circle">The material has arrived. Convert this line to a clearance to start the import steps (DO payment, MOFA, BOE, duty, port charges, freight).</Alert>}
-      {locked && <Alert tone="s" icon="ti-lock">Cleared and costs posted to {f.project_code}. This line is locked.</Alert>}
+      {f.is_partial && f.ready_to_clear > 0 && <Alert tone="w" icon="ti-alert-circle">Consignment{f.ready_to_clear > 1 ? 's' : ''} {(f.consignments ?? []).filter((c) => c.arrived && !c.clearance_id).map((c) => c.seq).join(', ')} arrived and can be converted to clearance below. Each consignment gets its own clearance reference, steps and costs, all rolled up to {f.fi_number}.</Alert>}
+      {!f.is_partial && !f.clearance_id && f.ship_status === 'Arrived' && <Alert tone="w" icon="ti-alert-circle">The material has arrived. Convert this line to a clearance to start the import steps (DO payment, MOFA, BOE, duty, port charges, freight).</Alert>}
+      {f.clearance_status === 'Cleared' && <Alert tone="s" icon="ti-lock">Cleared and costs posted to {f.project_code}. This line is locked.</Alert>}
 
       <div className="section-title first">
         Line details
@@ -235,16 +257,88 @@ export function FIDetail() {
       </div>
       {f.notes && <div className="card small" style={{ whiteSpace: 'pre-wrap' }}><b>Notes:</b> {f.notes}</div>}
 
-      <div className="section-title">
-        Shipment
-        {!locked && can('shipment:update') && <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setShip({ ship_status: f.ship_status, bl_awb: f.bl_awb, eta: f.eta?.slice(0, 10) ?? '' })}><i className="ti ti-pencil" />Edit shipment</button>}
-      </div>
-      <div className="dg">
-        <div className="df"><div className="dl">Status</div><div className="dv"><ShipBadge s={f.ship_status} /></div></div>
-        <div className="df"><div className="dl">BL / AWB</div><div className="dv">{f.bl_awb || '—'}</div></div>
-        <div className="df"><div className="dl">ETA</div><div className="dv">{fmtDate(f.eta)} {f.ship_status !== 'Arrived' && f.eta && <DaysLeft d={f.days_to_eta} />}</div></div>
-        <div className="df"><div className="dl">Arrived</div><div className="dv">{fmtDate(f.arrived_at)}</div></div>
-      </div>
+      {f.is_partial ? (
+        <>
+          <div className="section-title"><i className="ti ti-git-branch" /> Consignments: {f.arrived_count}/{f.consignment_count} arrived · {Number(f.consigned_qty).toLocaleString('en-AE')} of {qty(f)} allocated</div>
+          {(f.consignments ?? []).map((c) => (
+            <div className="seg" key={c.id}>
+              <div className={`sn ${c.arrived ? 'done' : ''}`}>{c.seq}</div>
+              <div style={{ flex: 1 }}>
+                <div className="row" style={{ marginBottom: 5 }}>
+                  <span style={{ fontWeight: 600, fontSize: 12 }}>Consignment {c.seq}{c.quantity != null && ` · ${Number(c.quantity).toLocaleString('en-AE')} ${f.uom}`}</span>
+                  {c.arrived ? <Badge c="bs" icon="ti-circle-check">Arrived</Badge> : <Badge c="bw" icon="ti-ship">In transit</Badge>}
+                  {c.clearance_id
+                    ? <Link to={`/clearances/${c.clearance_id}`}><Badge c={c.clearance_status === 'Cleared' ? 'bs' : 'ba'} icon="ti-file-check">{c.clearance_ref} · {c.clearance_status}</Badge></Link>
+                    : c.arrived && <Badge c="bn">Clearance not started</Badge>}
+                </div>
+                <div className="seg-meta">
+                  <span><strong>BL/AWB:</strong> {c.bl_awb || '—'}</span><span><strong>Vessel / flight:</strong> {c.vessel || '—'}</span>
+                  <span><strong>ETD:</strong> {fmtDate(c.etd)}</span><span><strong>ETA:</strong> {fmtDate(c.eta)}</span><span><strong>Weight:</strong> {c.weight || '—'}</span>
+                  {c.arrived && <span><strong>Arrived:</strong> {fmtDate(c.arrived_at)}</span>}
+                </div>
+              </div>
+              <div className="row">
+                {c.arrived && !c.clearance_id && can('clearance:create') && (
+                  <button className="btn btn-p btn-sm" disabled={busy} onClick={() => convert(c)}><i className="ti ti-file-check" />Convert to clearance</button>
+                )}
+                {can('shipment:update') && c.clearance_status !== 'Cleared' && <button className="btn btn-sm" onClick={() => setCons({ ...c })} title="Edit consignment"><i className="ti ti-pencil" /></button>}
+                {can('shipment:update') && (c.arrived
+                  ? !c.clearance_id && <button className="btn btn-sm" disabled={busy} onClick={() => patchCons(c, { arrived: false }, 'Consignment set back to in transit')}>Undo</button>
+                  : <button className="btn btn-s btn-sm" disabled={busy} onClick={() => patchCons(c, { arrived: true }, `✓ Consignment ${c.seq} marked as arrived`)}><i className="ti ti-check" />Mark arrived</button>)}
+              </div>
+            </div>
+          ))}
+          {!locked && can('shipment:update') && <button className="btn btn-sm" style={{ marginTop: 6 }} onClick={() => setCons({})}><i className="ti ti-plus" />Add consignment</button>}
+        </>
+      ) : (
+        <>
+          <div className="section-title">
+            Shipment
+            {!locked && can('shipment:update') && (
+              <span className="row" style={{ marginLeft: 'auto' }}>
+                <button className="btn btn-sm" onClick={() => setShip({ ship_status: f.ship_status, bl_awb: f.bl_awb, eta: f.eta?.slice(0, 10) ?? '' })}><i className="ti ti-pencil" />Edit shipment</button>
+                {!f.clearance_id && <button className="btn btn-sm" onClick={() => setCons({ quantity: f.quantity, bl_awb: f.bl_awb, eta: f.eta })} title="Ship this line in more than one lot"><i className="ti ti-git-branch" />Add consignment</button>}
+              </span>
+            )}
+          </div>
+          <div className="dg">
+            <div className="df"><div className="dl">Status</div><div className="dv"><ShipBadge s={f.ship_status} /></div></div>
+            <div className="df"><div className="dl">BL / AWB</div><div className="dv">{f.bl_awb || '—'}</div></div>
+            <div className="df"><div className="dl">ETA</div><div className="dv">{fmtDate(f.eta)} {f.ship_status !== 'Arrived' && f.eta && <DaysLeft d={f.days_to_eta} />}</div></div>
+            <div className="df"><div className="dl">Arrived</div><div className="dv">{fmtDate(f.arrived_at)}</div></div>
+          </div>
+        </>
+      )}
+
+      {(f.clearances?.length ?? 0) > 0 && (
+        <>
+          <div className="section-title"><i className="ti ti-file-check" /> Clearances for {f.fi_number}</div>
+          <div className="card flush" style={{ marginBottom: 0 }}>
+            <table>
+              <thead><tr><th>Clearance ref</th><th>Covers</th><th>Officer</th><th>Opened</th><th>Steps</th><th>Next step</th><th className="num">Cost</th><th>Status</th></tr></thead>
+              <tbody>
+                {f.clearances!.map((c) => (
+                  <tr key={c.id} className="cl" onClick={() => nav(`/clearances/${c.id}`)}>
+                    <td className="link">{c.ref}</td>
+                    <td>{c.consignment_seq ? `Consignment ${c.consignment_seq}${c.bl_awb ? ` · ${c.bl_awb}` : ''}` : 'Whole line'}</td>
+                    <td>{c.assigned_to_name ?? '—'}</td>
+                    <td>{fmtDate(c.created_at)}</td>
+                    <td><div className="row"><Progress value={pct(c.closed_steps, c.total_steps)} width={70} /><span className="small muted">{c.closed_steps}/{c.total_steps}</span></div></td>
+                    <td className="small">{c.status === 'Cleared' ? <span className="muted">Done</span> : c.next_activity ?? 'Mark as cleared'}</td>
+                    <td className="num" style={{ fontWeight: 600 }}>{money(c.total_cost)}</td>
+                    <td><StatusBadge s={c.status} /></td>
+                  </tr>
+                ))}
+                <tr>
+                  <td colSpan={6} style={{ fontWeight: 700 }}>Total clearance cost for {f.fi_number}</td>
+                  <td className="num" style={{ fontWeight: 700, color: 'var(--accent)' }}>{money(f.total_cost)}</td>
+                  <td><StatusBadge s={f.clearance_status} /></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
 
       <div className="section-title">Attachments ({f.documents?.length ?? 0})</div>
       <Documents<FreeIssue> owner={`/free-issues/${f.id}`} required={['Commercial Invoice', 'Packing List', 'Bill of Lading / AWB']} docs={f.documents ?? []} canUpload={can('documents:upload') && !locked} onChange={setData} />
@@ -259,6 +353,27 @@ export function FIDetail() {
               const r = await run(() => api.patch<FreeIssue>(`/free-issues/${id}`, payload(edit)), '✓ Line saved');
               if (r) { setData(r); setEdit(null); }
             }}>Save</button>
+          </div>
+        </Modal>
+      )}
+      {cons && (
+        <Modal title={cons.id ? `Edit consignment ${cons.seq}` : f.is_partial ? `Add consignment ${(f.consignment_count ?? 0) + 1}` : 'Add consignment 1'} onClose={() => setCons(null)}>
+          {!f.is_partial && <Alert tone="p" icon="ti-git-branch">This turns {f.fi_number} into a shipment in consignments. Each consignment is marked arrived and cleared on its own, and everything rolls up to {f.fi_number}.</Alert>}
+          <div className="fg2">
+            <Field label={`Quantity (${f.uom})`}><input className="fi" type="number" min={0} step="any" value={cons.quantity ?? ''} onChange={(e) => setCons({ ...cons, quantity: e.target.value })} /></Field>
+            <Field label="BL / AWB"><input className="fi" value={cons.bl_awb ?? ''} onChange={(e) => setCons({ ...cons, bl_awb: e.target.value })} /></Field>
+            <Field label="Vessel / flight"><input className="fi" value={cons.vessel ?? ''} onChange={(e) => setCons({ ...cons, vessel: e.target.value })} /></Field>
+            <Field label="Weight"><input className="fi" value={cons.weight ?? ''} placeholder="e.g. 4,200 kg" onChange={(e) => setCons({ ...cons, weight: e.target.value })} /></Field>
+            <Field label="ETD"><input className="fi" type="date" value={cons.etd?.slice(0, 10) ?? ''} onChange={(e) => setCons({ ...cons, etd: e.target.value })} /></Field>
+            <Field label="ETA"><input className="fi" type="date" value={cons.eta?.slice(0, 10) ?? ''} onChange={(e) => setCons({ ...cons, eta: e.target.value })} /></Field>
+          </div>
+          <div className="small muted" style={{ marginTop: 8 }}>Line quantity {qty(f)} · already allocated {Number(f.consigned_qty).toLocaleString('en-AE')} {f.uom}</div>
+          <div className="actions">
+            {cons.id && !cons.clearance_id && <button className="btn btn-sm" style={{ marginRight: 'auto' }} disabled={busy} onClick={async () => {
+              const r = await run(() => api.del<FreeIssue>(`/free-issues/${id}/consignments/${cons.id}`), 'Consignment removed'); if (r) { setData(r); setCons(null); }
+            }}><i className="ti ti-trash" />Remove</button>}
+            <button className="btn btn-sm" onClick={() => setCons(null)}>Cancel</button>
+            <button className="btn btn-p btn-sm" disabled={busy} onClick={saveCons}>Save</button>
           </div>
         </Modal>
       )}

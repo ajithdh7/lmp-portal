@@ -214,7 +214,13 @@ export async function seedDemo(log = console.log) {
     await fi(['PRJ-07', 'ADNOC Offshore', 'CI-88120', 46500, 'USD', 'DAP', 'PL-88120', 'SET', 4, 'Rotterdam, NL', 'ADN-PO-5512', 'Gulf Clearing LLC'], 'In Transit', 6);
     await fi(['PRJ-03', 'Emirates Steel', 'INV-ES-2291', 18250, 'AED', 'EXW', 'PL-2291', 'MT', 12.5, 'Abu Dhabi, UAE', 'ES-FI-031', 'Al Futtaim Logistics'], 'Arrived', -1);
     const fi3 = await fi(['PRJ-11', 'Dubai Electricity & Water Authority', 'DEWA-INV-7740', 132000, 'AED', 'CIF', 'PL-7740', 'EA', 36, 'Ningbo, CN', 'DEWA-CR-118', 'Kanoo Shipping'], 'Arrived', -4);
-    const c5 = (await one(`INSERT INTO clearances (ref, fi_id, assigned_to, created_by) VALUES ('tmp-' || gen_random_uuid(), $1, $2, $3) RETURNING id`, [fi3, customs, admin], db))!.id as number;
+    // DEWA line ships in two lots: consignment 1 arrived and is in clearance, consignment 2 is at sea.
+    await db.query(`INSERT INTO fi_consignments (fi_id, seq, quantity, bl_awb, vessel, eta, weight, arrived, arrived_at) VALUES
+      ($1, 1, 20, 'COSU-6631207', 'COSCO Shipping Leo', $2, '8,400 kg', TRUE, now() - interval '4 days'),
+      ($1, 2, 16, 'COSU-6631988', 'COSCO Shipping Aries', $3, '6,700 kg', FALSE, NULL)`, [fi3, daysFromNow(-4), daysFromNow(9)]);
+    await db.query(`UPDATE free_issues SET is_partial = TRUE, ship_status = 'Partial', bl_awb = '', arrived_at = NULL WHERE id = $1`, [fi3]);
+    const fc1 = (await one('SELECT id FROM fi_consignments WHERE fi_id = $1 AND seq = 1', [fi3], db))!.id;
+    const c5 = (await one(`INSERT INTO clearances (ref, fi_id, fi_consignment_id, assigned_to, created_by) VALUES ('tmp-' || gen_random_uuid(), $1, $2, $3, $4) RETURNING id`, [fi3, fc1, customs, admin], db))!.id as number;
     await db.query(`UPDATE clearances SET ref = 'CLR-' || EXTRACT(YEAR FROM now())::int || '-' || lpad(id::text, 4, '0') WHERE id=$1`, [c5]);
     await createActivities(db, 'IMPORT', { clearanceId: c5 });
     await record('clearance_id', c5, 1, 'done', 'DO-FI-551', 650);

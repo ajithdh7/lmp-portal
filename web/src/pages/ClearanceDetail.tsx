@@ -47,7 +47,9 @@ export function ClearanceDetail() {
         {clr.source === 'FI' ? (
           <>
             <div><div className="lbl">Source free issue</div><div className="val" style={{ cursor: 'pointer', textDecoration: 'underline' }} onClick={() => nav(`/free-issues/${clr.fi_id}`)}>{clr.po_number}</div></div>
-            <div><div className="lbl">Covers</div><div className="val">{Number(clr.quantity).toLocaleString('en-AE')} {clr.uom} · invoice {clr.invoice_ref}</div></div>
+            <div><div className="lbl">Covers</div><div className="val">{clr.consignment_seq
+              ? `Consignment ${clr.consignment_seq} of ${clr.consignment_total}${clr.consignment_qty != null ? ` · ${Number(clr.consignment_qty).toLocaleString('en-AE')} ${clr.uom}` : ''}`
+              : `${Number(clr.quantity).toLocaleString('en-AE')} ${clr.uom} · invoice ${clr.invoice_ref}`}</div></div>
             <div><div className="lbl">Customer</div><div className="val">{clr.vendor}</div></div>
           </>
         ) : (
@@ -82,13 +84,13 @@ export function ClearanceDetail() {
       {clr.consignment_seq && (
         <>
           <Alert tone="p" icon="ti-git-branch">
-            Partial shipment — this clearance covers consignment {clr.consignment_seq} of {clr.consignment_total} of {clr.po_number} only.
+            {clr.source === 'FI' ? 'Free issue line in consignments' : 'Partial shipment'} — this clearance covers consignment {clr.consignment_seq} of {clr.consignment_total} of {clr.po_number} only.
             The other consignments are cleared under their own references.
           </Alert>
           <div className="seg" style={{ background: '#fff' }}>
             <div className="sn done">{clr.consignment_seq}</div>
             <div style={{ flex: 1 }}>
-              <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 5 }}>Consignment {clr.consignment_seq}{clr.qty_pct !== null && ` — ${clr.qty_pct}% of order`}</div>
+              <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 5 }}>Consignment {clr.consignment_seq}{clr.qty_pct != null && ` — ${clr.qty_pct}% of order`}{clr.consignment_qty != null && ` — ${Number(clr.consignment_qty).toLocaleString('en-AE')} ${clr.uom}`}</div>
               <div className="seg-meta">
                 <span><strong>BL/AWB:</strong> {clr.bl_awb || '—'}</span><span><strong>Vessel:</strong> {clr.vessel || '—'}</span>
                 <span><strong>Arrived:</strong> {fmtDate(clr.arrived_at)}</span><span><strong>Weight:</strong> {clr.weight || '—'}</span>

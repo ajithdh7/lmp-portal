@@ -53,9 +53,9 @@ export async function loadLines(f: CostFilters): Promise<CostLine[]> {
     LEFT JOIN payment_accounts pa ON pa.id = a.payment_account_id LEFT JOIN cost_postings cp ON cp.activity_id = a.id
     WHERE a.status = 'done' AND COALESCE(a.amount, 0) > 0
     UNION ALL
-    SELECT a.id, COALESCE(a.paid_on, cp.posted_at::date, a.updated_at::date), 'IMPORT', 'FI', fi.id, fi.fi_number, fi.customer, fi.project_code, fi.incoterms, u.name, NULL::int,
+    SELECT a.id, COALESCE(a.paid_on, cp.posted_at::date, a.updated_at::date), 'IMPORT', 'FI', fi.id, fi.fi_number, fi.customer, fi.project_code, fi.incoterms, u.name, fc.seq,
       c.ref, c.id, c.status, a.name, COALESCE(pa.name, 'Unassigned'), COALESCE(a.reference, ''), a.amount::float, cp.id IS NOT NULL, fi.invoice_amount::float, fi.currency
-    FROM activities a JOIN clearances c ON c.id = a.clearance_id JOIN free_issues fi ON fi.id = c.fi_id LEFT JOIN users u ON u.id = fi.created_by
+    FROM activities a JOIN clearances c ON c.id = a.clearance_id JOIN free_issues fi ON fi.id = c.fi_id LEFT JOIN fi_consignments fc ON fc.id = c.fi_consignment_id LEFT JOIN users u ON u.id = fi.created_by
     LEFT JOIN payment_accounts pa ON pa.id = a.payment_account_id LEFT JOIN cost_postings cp ON cp.activity_id = a.id
     WHERE a.status = 'done' AND COALESCE(a.amount, 0) > 0
     UNION ALL
