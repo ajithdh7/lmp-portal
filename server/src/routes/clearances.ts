@@ -7,14 +7,18 @@ import { ACTIVITY_SELECT, postCosts } from '../workflow.js';
 
 export const clearancesRouter = Router();
 
-const CLR_LIST = `SELECT c.*, p.po_number, p.vendor, p.project_code, p.incoterms, p.is_partial, p.id AS po_id,
+// A clearance comes from a PO (or one of its consignments) or from a free issue line; both read the same way here.
+const CLR_LIST = `SELECT c.*, CASE WHEN c.fi_id IS NOT NULL THEN 'FI' ELSE 'PO' END AS source,
+    COALESCE(p.po_number, fi.fi_number) AS po_number, COALESCE(p.vendor, fi.customer) AS vendor, COALESCE(p.project_code, fi.project_code) AS project_code,
+    COALESCE(p.incoterms, fi.incoterms) AS incoterms, COALESCE(p.is_partial, false) AS is_partial, p.id AS po_id,
+    fi.invoice_ref, fi.invoice_amount, fi.currency AS fi_currency, fi.quantity, fi.uom, fi.agent_name, fi.pl_ref,
     u.name AS assigned_to_name,
-    pc.seq AS consignment_seq, pc.bl_awb, pc.vessel, pc.qty_pct, pc.eta AS consignment_eta, pc.weight, pc.arrived_at,
+    pc.seq AS consignment_seq, COALESCE(pc.bl_awb, fi.bl_awb) AS bl_awb, pc.vessel, pc.qty_pct, pc.eta AS consignment_eta, pc.weight, pc.arrived_at,
     (SELECT count(*) FROM po_consignments x WHERE x.po_id = p.id)::int AS consignment_total,
     (SELECT count(*) FROM activities a WHERE a.clearance_id = c.id) AS total_steps,
     (SELECT count(*) FROM activities a WHERE a.clearance_id = c.id AND a.status <> 'pending') AS closed_steps,
     (SELECT COALESCE(sum(amount),0) FROM activities a WHERE a.clearance_id = c.id AND a.status = 'done') AS total_cost
-  FROM clearances c JOIN purchase_orders p ON p.id = c.po_id LEFT JOIN users u ON u.id = c.assigned_to
+  FROM clearances c LEFT JOIN purchase_orders p ON p.id = c.po_id LEFT JOIN free_issues fi ON fi.id = c.fi_id LEFT JOIN users u ON u.id = c.assigned_to
   LEFT JOIN po_consignments pc ON pc.id = c.consignment_id`;
 
 clearancesRouter.get('/', async (req, res) => {
@@ -27,7 +31,7 @@ clearancesRouter.get('/:id', async (req, res) => {
   if (!clr) throw notFound('Clearance');
   clr.activities = await query(`${ACTIVITY_SELECT} WHERE a.clearance_id = $1 ORDER BY a.seq`, [clr.id]);
   // The other consignment clearances of the same PO, for tracing the whole order.
-  clr.siblings = await query(`${CLR_LIST} WHERE c.po_id = $1 AND c.id <> $2 ORDER BY pc.seq NULLS FIRST`, [clr.po_id, clr.id]);
+  clr.siblings = clr.po_id ? await query(`${CLR_LIST} WHERE c.po_id = $1 AND c.id <> $2 ORDER BY pc.seq NULLS FIRST`, [clr.po_id, clr.id]) : [];
   res.json(clr);
 });
 
@@ -46,7 +50,8 @@ clearancesRouter.post('/:id/complete', requirePermission('clearance:complete'), 
   const id = Number(req.params.id);
   const out = await tx(async (db) => {
     const clr = await one(
-      `SELECT c.*, p.project_code, p.po_number FROM clearances c JOIN purchase_orders p ON p.id = c.po_id WHERE c.id = $1 FOR UPDATE OF c`,
+      `SELECT c.*, COALESCE(p.project_code, fi.project_code) AS project_code, COALESCE(p.po_number, fi.fi_number) AS po_number
+       FROM clearances c LEFT JOIN purchase_orders p ON p.id = c.po_id LEFT JOIN free_issues fi ON fi.id = c.fi_id WHERE c.id = $1 FOR UPDATE OF c`,
       [id],
       db,
     );

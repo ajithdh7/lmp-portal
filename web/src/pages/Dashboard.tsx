@@ -280,7 +280,7 @@ export function Dashboard() {
             <ul className="dx-list">
               {im.arrivals.map((a) => {
                 const d = Math.round((Date.parse(a.eta) - Date.parse(new Date().toISOString().slice(0, 10))) / 864e5);
-                return <li key={`${a.id}-${a.seq}`} className="cl" onClick={() => nav(`/pos/${a.id}`)}><div><div className="n">{a.po_number}{a.seq ? ` · C${a.seq}` : ''} · {a.vendor}</div><div className="m">{a.vessel || '—'} · {a.bl_awb || 'no BL/AWB'} · ETA {fmtDate(a.eta)}</div></div>
+                return <li key={`${a.id}-${a.seq}`} className="cl" onClick={() => nav(a.id < 0 ? `/free-issues/${-a.id}` : `/pos/${a.id}`)}><div><div className="n">{a.po_number}{a.seq ? ` · C${a.seq}` : ''} · {a.vendor}</div><div className="m">{a.vessel || '—'} · {a.bl_awb || 'no BL/AWB'} · ETA {fmtDate(a.eta)}</div></div>
                   <span className={`dx-pill ${d < 0 ? 'p-bad' : d <= 3 ? 'p-warn' : 'p-good'}`}>{d < 0 ? `${-d}d late` : d === 0 ? 'Today' : `${d}d`}</span></li>;
               })}
               {im.arrivals.length === 0 && <li className="dx-empty">No arrivals due.</li>}

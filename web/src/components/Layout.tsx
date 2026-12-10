@@ -13,6 +13,7 @@ const NAV: { sec: string; items: { to: string; icon: string; label: string; perm
   ] },
   { sec: 'Import', items: [
     { to: '/pos', icon: 'ti-package-import', label: 'PO queue' },
+    { to: '/free-issues', icon: 'ti-gift', label: 'Free issue material' },
     { to: '/clearances', icon: 'ti-file-check', label: 'Clearance' },
   ] },
   { sec: 'Export', items: [

@@ -24,6 +24,7 @@ import { sosRouter } from './routes/sos.js';
 import { supplierRouter } from './routes/supplier.js';
 import { customerRouter } from './routes/customer.js';
 import { exportFollowupRouter } from './routes/exportFollowup.js';
+import { freeIssuesRouter } from './routes/freeIssues.js';
 import { uploadsRouter } from './routes/uploads.js';
 
 export function createApp({ logRequests = true, webDir }: { logRequests?: boolean; webDir?: string } = {}) {
@@ -52,6 +53,7 @@ export function createApp({ logRequests = true, webDir }: { logRequests?: boolea
   app.use('/api/pos', rfqRouter);
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/clearances', clearancesRouter);
+  app.use('/api/free-issues', freeIssuesRouter);
   app.use('/api/sos', sosRouter);
   app.use('/api/sos', exportFollowupRouter);
   app.use('/api/activities', activitiesRouter);

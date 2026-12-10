@@ -44,9 +44,19 @@ export function ClearanceDetail() {
       <div className="bk" onClick={() => nav('/clearances')}><i className="ti ti-arrow-left" />Back to clearance list</div>
       <div className="hdr-card">
         <div><div className="lbl">Clearance ref</div><div className="val" style={{ fontSize: 15, fontWeight: 700, color: 'var(--accent)' }}>{clr.ref}</div></div>
-        <div><div className="lbl">Source PO</div><div className="val" style={{ cursor: 'pointer', textDecoration: 'underline' }} onClick={() => nav(`/pos/${clr.po_id}`)}>{clr.po_number}</div></div>
-        <div><div className="lbl">Covers</div><div className="val">{clr.consignment_seq ? `Consignment ${clr.consignment_seq} of ${clr.consignment_total}` : 'Whole PO'}</div></div>
-        <div><div className="lbl">Vendor</div><div className="val">{clr.vendor}</div></div>
+        {clr.source === 'FI' ? (
+          <>
+            <div><div className="lbl">Source free issue</div><div className="val" style={{ cursor: 'pointer', textDecoration: 'underline' }} onClick={() => nav(`/free-issues/${clr.fi_id}`)}>{clr.po_number}</div></div>
+            <div><div className="lbl">Covers</div><div className="val">{Number(clr.quantity).toLocaleString('en-AE')} {clr.uom} · invoice {clr.invoice_ref}</div></div>
+            <div><div className="lbl">Customer</div><div className="val">{clr.vendor}</div></div>
+          </>
+        ) : (
+          <>
+            <div><div className="lbl">Source PO</div><div className="val" style={{ cursor: 'pointer', textDecoration: 'underline' }} onClick={() => nav(`/pos/${clr.po_id}`)}>{clr.po_number}</div></div>
+            <div><div className="lbl">Covers</div><div className="val">{clr.consignment_seq ? `Consignment ${clr.consignment_seq} of ${clr.consignment_total}` : 'Whole PO'}</div></div>
+            <div><div className="lbl">Vendor</div><div className="val">{clr.vendor}</div></div>
+          </>
+        )}
         <div style={{ marginLeft: 'auto', textAlign: 'right' }}>
           <div className="small muted" style={{ fontWeight: 600, marginBottom: 5 }}>{closed} of {acts.length} activities complete ({progress}%)</div>
           <Progress value={progress} width={200} />
@@ -105,6 +115,7 @@ export function ClearanceDetail() {
           )}
         </>
       )}
+      {clr.source === 'FI' && <Alert tone="p" icon="ti-gift">Free issue material: customer-supplied, no SAP purchase order. Agent {clr.agent_name || 'not set'}{clr.pl_ref ? ` · PL ${clr.pl_ref}` : ''}. Costs post to project {clr.project_code} under {clr.po_number}.</Alert>}
       {clr.status === 'Cleared' && <Alert tone="s" icon="ti-lock">Cleared and costs posted to {clr.project_code}. Activities are locked.</Alert>}
       {!can('clearance:record') && clr.status !== 'Cleared' && <Alert tone="a" icon="ti-eye">You can view this clearance. Customs Officers and Admins record the activities.</Alert>}
 

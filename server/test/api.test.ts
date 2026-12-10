@@ -660,3 +660,57 @@ describe('export activities per consignment', () => {
     expect(lines.filter((l: any) => l.ref === 'SO-P-1/C2' && l.consignment === 2)).toHaveLength(5);
   });
 });
+
+describe('free issue material', () => {
+  it('keys in a line with custom fields and attachments, then clears it like a PO with costs posted to the project', async () => {
+    const line = { project_code: 'PRJ-FI', customer: 'ADNOC Offshore', invoice_ref: 'INV-FI-1', invoice_amount: 25000, incoterms: 'dap', pl_ref: 'PL-77',
+      uom: 'EA', quantity: 12, origin: 'Rotterdam, NL', destination: 'Sharjah, UAE', ref: 'CUST-REF-9', agent_name: 'Gulf Clearing LLC' };
+    expect((await agents.finance.post('/api/free-issues').send(line)).status).toBe(403);
+    expect((await agents.logistics.post('/api/free-issues').send({ ...line, quantity: 0 })).status).toBe(400);
+    const created = await agents.logistics.post('/api/free-issues').send(line);
+    expect(created.status).toBe(201);
+    const fi = created.body;
+    expect(fi.fi_number).toMatch(/^FI-\d{4}-\d{4}$/);
+    expect(fi).toMatchObject({ customer: 'ADNOC Offshore', incoterms: 'DAP', currency: 'AED', ship_status: 'Pending', clearance_status: 'Not Started', doc_count: 0 });
+
+    // Attachments per line.
+    expect((await agents.logistics.post(`/api/free-issues/${fi.id}/documents`).field('doc_type', 'Nope').attach('file', Buffer.from('%PDF-1.4 x'), 'inv.pdf')).status).toBe(400);
+    const up = await agents.logistics.post(`/api/free-issues/${fi.id}/documents`).field('doc_type', 'Commercial Invoice').attach('file', Buffer.from('%PDF-1.4 x'), 'inv.pdf');
+    expect(up.status).toBe(201);
+    expect(up.body.documents).toHaveLength(1);
+    expect((await agents.logistics.get('/api/free-issues?q=CUST-REF-9')).body[0]).toMatchObject({ id: fi.id, doc_count: 1 });
+
+    // No clearance before arrival; then the same import steps as a PO.
+    expect((await agents.customs.post(`/api/free-issues/${fi.id}/clearance`)).status).toBe(400);
+    const arrived = (await agents.logistics.patch(`/api/free-issues/${fi.id}`).send({ ship_status: 'Arrived', bl_awb: 'BL-FI-1' })).body;
+    expect(arrived.arrived_at).toBeTruthy();
+    expect(arrived).toMatchObject({ incoterms: 'DAP', pl_ref: 'PL-77', origin: 'Rotterdam, NL', agent_name: 'Gulf Clearing LLC', ref: 'CUST-REF-9' }); // untouched fields kept
+    let ov = (await agents.admin.get('/api/overview?period=all&project=PRJ-FI')).body;
+    expect(ov.pending.some((p: any) => p.ref === fi.fi_number && p.stage === 'Convert to clearance' && p.link === `/free-issues/${fi.id}`)).toBe(true);
+    const conv = await agents.customs.post(`/api/free-issues/${fi.id}/clearance`);
+    expect(conv.status).toBe(201);
+    expect(conv.body.ref).toMatch(/^CLR-\d{4}-\d{4}$/);
+    expect((await agents.customs.post(`/api/free-issues/${fi.id}/clearance`)).status).toBe(409);
+    expect((await agents.logistics.patch(`/api/free-issues/${fi.id}`).send({ ship_status: 'In Transit' })).status).toBe(409);
+
+    const clr = (await agents.customs.get(`/api/clearances/${conv.body.id}`)).body;
+    expect(clr).toMatchObject({ source: 'FI', fi_id: fi.id, po_id: null, po_number: fi.fi_number, vendor: 'ADNOC Offshore', project_code: 'PRJ-FI', incoterms: 'DAP', agent_name: 'Gulf Clearing LLC', bl_awb: 'BL-FI-1', siblings: [] });
+    expect(clr.activities).toHaveLength(6);
+    expect((await agents.customs.get('/api/clearances')).body.some((c: any) => c.id === clr.id && c.source === 'FI')).toBe(true);
+    ov = (await agents.admin.get('/api/overview?period=all&project=PRJ-FI')).body;
+    expect(ov.pending.some((p: any) => p.ref === clr.ref && p.type === 'Clearance')).toBe(true);
+
+    for (const a of clr.activities) await agents.customs.patch(`/api/activities/${a.id}`).field('status', 'done').field('reference', `FI-${a.seq}`).field('amount', '200');
+    const done = await agents.customs.post(`/api/clearances/${clr.id}/complete`);
+    expect(done.status).toBe(200);
+    expect(done.body).toMatchObject({ project_code: 'PRJ-FI', total: 1200 });
+    const after = (await agents.logistics.get(`/api/free-issues/${fi.id}`)).body;
+    expect(after).toMatchObject({ clearance_status: 'Cleared', total_cost: 1200 });
+    expect((await agents.logistics.patch(`/api/free-issues/${fi.id}`).send({ customer: 'X' })).status).toBe(409);
+
+    const rep = (await agents.finance.get('/api/reports/cost?project=PRJ-FI')).body;
+    expect(rep.lines).toHaveLength(6);
+    expect(rep.lines.every((l: any) => l.source === 'FI' && l.direction === 'IMPORT' && l.order_number === fi.fi_number && l.posted)).toBe(true);
+    expect(rep.rollup?.[0] ?? rep.orders?.[0]).toMatchObject({ type: 'FI', order_number: fi.fi_number, total: 1200, status: 'Cleared' });
+  });
+});

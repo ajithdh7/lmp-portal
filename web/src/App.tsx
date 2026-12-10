@@ -16,6 +16,7 @@ import { SOList } from './pages/SOList';
 import { SupplierPortal } from './pages/SupplierPortal';
 import { CustomerPortal } from './pages/CustomerPortal';
 import { Upload } from './pages/Upload';
+import { FIDetail, FIList } from './pages/FreeIssue';
 
 export function App() {
   const { me, loading } = useAuth();
@@ -34,6 +35,8 @@ export function App() {
         <Route path="pos/:id" element={<PODetail />} />
         <Route path="clearances" element={<ClearanceList />} />
         <Route path="clearances/:id" element={<ClearanceDetail />} />
+        <Route path="free-issues" element={<FIList />} />
+        <Route path="free-issues/:id" element={<FIDetail />} />
         <Route path="sos" element={<SOList />} />
         <Route path="sos/:id" element={<SODetail />} />
         <Route path="export-activities" element={<ExportActivities />} />

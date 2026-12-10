@@ -35,7 +35,7 @@ export const CostFilters = z.object({
 export type CostFilters = z.infer<typeof CostFilters>;
 
 export interface CostLine {
-  id: number; date: string; direction: 'IMPORT' | 'EXPORT'; order_id: number; order_number: string; partner: string; project: string;
+  id: number; date: string; direction: 'IMPORT' | 'EXPORT'; source: 'PO' | 'FI' | 'SO'; order_id: number; order_number: string; partner: string; project: string;
   incoterm: string; officer: string | null; consignment: number | null; ref: string; ref_id: number; ref_status: string; activity: string; category: string;
   account: string; reference: string; amount: number; posted: boolean; order_value: number | null; currency: string;
 }
@@ -44,7 +44,7 @@ const iso = (d: Date | string | null) => (d ? (d instanceof Date ? d.toISOString
 
 export async function loadLines(f: CostFilters): Promise<CostLine[]> {
   const rows = await query(`
-    SELECT a.id, COALESCE(a.paid_on, cp.posted_at::date, a.updated_at::date) AS date, 'IMPORT' AS direction, p.id AS order_id, p.po_number AS order_number,
+    SELECT a.id, COALESCE(a.paid_on, cp.posted_at::date, a.updated_at::date) AS date, 'IMPORT' AS direction, 'PO' AS source, p.id AS order_id, p.po_number AS order_number,
       p.vendor AS partner, p.project_code AS project, COALESCE(p.incoterms, '') AS incoterm, u.name AS officer, pc.seq AS consignment,
       c.ref, c.id AS ref_id, c.status AS ref_status, a.name AS activity, COALESCE(pa.name, 'Unassigned') AS account, COALESCE(a.reference, '') AS reference,
       a.amount::float AS amount, cp.id IS NOT NULL AS posted, p.value::float AS order_value, COALESCE(p.currency, 'AED') AS currency
@@ -53,7 +53,13 @@ export async function loadLines(f: CostFilters): Promise<CostLine[]> {
     LEFT JOIN payment_accounts pa ON pa.id = a.payment_account_id LEFT JOIN cost_postings cp ON cp.activity_id = a.id
     WHERE a.status = 'done' AND COALESCE(a.amount, 0) > 0
     UNION ALL
-    SELECT a.id, COALESCE(a.paid_on, cp.posted_at::date, a.updated_at::date), 'EXPORT', s.id, s.so_number, s.customer, s.project_code, COALESCE(s.incoterms, ''), lo.name, sc.seq,
+    SELECT a.id, COALESCE(a.paid_on, cp.posted_at::date, a.updated_at::date), 'IMPORT', 'FI', fi.id, fi.fi_number, fi.customer, fi.project_code, fi.incoterms, u.name, NULL::int,
+      c.ref, c.id, c.status, a.name, COALESCE(pa.name, 'Unassigned'), COALESCE(a.reference, ''), a.amount::float, cp.id IS NOT NULL, fi.invoice_amount::float, fi.currency
+    FROM activities a JOIN clearances c ON c.id = a.clearance_id JOIN free_issues fi ON fi.id = c.fi_id LEFT JOIN users u ON u.id = fi.created_by
+    LEFT JOIN payment_accounts pa ON pa.id = a.payment_account_id LEFT JOIN cost_postings cp ON cp.activity_id = a.id
+    WHERE a.status = 'done' AND COALESCE(a.amount, 0) > 0
+    UNION ALL
+    SELECT a.id, COALESCE(a.paid_on, cp.posted_at::date, a.updated_at::date), 'EXPORT', 'SO', s.id, s.so_number, s.customer, s.project_code, COALESCE(s.incoterms, ''), lo.name, sc.seq,
       s.so_number || COALESCE('/C' || sc.seq, ''), s.id, COALESCE(sc.doc_status, s.doc_status), a.name, COALESCE(pa.name, 'Unassigned'), COALESCE(a.reference, ''), a.amount::float, cp.id IS NOT NULL, s.value::float, COALESCE(s.currency, 'AED')
     FROM activities a JOIN sales_orders s ON s.id = a.so_id LEFT JOIN so_consignments sc ON sc.id = a.so_consignment_id LEFT JOIN users lo ON lo.id = s.logistics_officer_id
     LEFT JOIN payment_accounts pa ON pa.id = a.payment_account_id LEFT JOIN cost_postings cp ON cp.activity_id = a.id
@@ -103,8 +109,8 @@ export async function rollup(lines: CostLine[]) {
   // Every order with cost lines, plus its clearances/consignments, value and cost split by category.
   const m = new Map<string, any>();
   for (const l of lines) {
-    const k = l.direction + l.order_id;
-    const r = m.get(k) ?? { type: l.direction === 'IMPORT' ? 'PO' : 'SO', id: l.order_id, order_number: l.order_number, partner: l.partner, project: l.project,
+    const k = l.source + l.order_id;
+    const r = m.get(k) ?? { type: l.source, id: l.order_id, order_number: l.order_number, partner: l.partner, project: l.project,
       incoterm: l.incoterm, officer: l.officer, order_value: l.currency === 'AED' ? l.order_value : null, currency: l.currency,
       refs: new Set<string>(), statuses: new Set<string>(), cats: Object.fromEntries(CATEGORIES.map((c) => [c, 0])), total: 0, posted: 0, lines: 0, first: l.date, last: l.date };
     r.refs.add(l.ref); r.statuses.add(l.ref_status); r.cats[l.category] += l.amount; r.total += l.amount; if (l.posted) r.posted += l.amount; r.lines++;
@@ -112,8 +118,8 @@ export async function rollup(lines: CostLine[]) {
     m.set(k, r);
   }
   return [...m.values()].map((r) => ({
-    ...r, refs: [...r.refs], clearances: r.type === 'PO' ? r.refs.size : null,
-    status: r.type === 'PO' ? ([...r.statuses].every((s) => s === 'Cleared') ? 'Cleared' : [...r.statuses].some((s) => s === 'Cleared') ? 'Partially Cleared' : 'In Progress') : [...r.statuses][0],
+    ...r, refs: [...r.refs], clearances: r.type !== 'SO' ? r.refs.size : null,
+    status: r.type !== 'SO' ? ([...r.statuses].every((s) => s === 'Cleared') ? 'Cleared' : [...r.statuses].some((s) => s === 'Cleared') ? 'Partially Cleared' : 'In Progress') : [...r.statuses][0],
     statuses: undefined, cost_pct: r.order_value ? r.total / r.order_value : null, unposted: r.total - r.posted,
   })).sort((a, b) => b.total - a.total);
 }

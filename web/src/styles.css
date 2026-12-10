@@ -370,3 +370,13 @@ table.qt tr.low td{background:#f0fdf4}
 .clog-chip{font:inherit;font-size:12px;border:1px solid var(--border);background:#fff;border-radius:999px;padding:3px 10px;cursor:pointer}
 .clog-chip b{font-weight:600;color:var(--muted,#667);margin-left:2px}
 .clog-chip.on{background:var(--accent);border-color:var(--accent);color:#fff}.clog-chip.on b{color:#fff}
+/* Free issue material */
+.fi-grid{grid-template-columns:repeat(3,1fr)}
+@media (max-width:760px){.fi-grid{grid-template-columns:1fr 1fr}}
+.fi-attach{display:flex;align-items:center;gap:8px;margin-top:12px;padding:10px;border:1px dashed var(--border);border-radius:8px;background:var(--bg2,#f8fafc)}
+.fi-attach .ti-paperclip{color:var(--text3)}
+.fi-table td,.fi-table th{white-space:nowrap}
+.fi-table td.fi-wrap{white-space:normal;max-width:190px}
+.fi-money{display:flex;gap:6px}.fi-money select{width:84px;flex:none}.fi-money input{flex:1;min-width:0}
+.fi-clip{padding:3px 8px;gap:4px}
+.fi-dg{grid-template-columns:repeat(4,1fr)}

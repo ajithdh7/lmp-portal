@@ -4,8 +4,8 @@ import { fmtDate, Loading, useApi, usePage } from '../components/ui';
 
 type Dim = 'project' | 'partner' | 'category' | 'activity' | 'account' | 'incoterm' | 'month' | 'direction' | 'officer';
 interface Group { key: string; amount: number; import: number; export: number; lines: number; orders: number; per_order: number; share: number; posted: number }
-interface Line { id: number; date: string; direction: 'IMPORT' | 'EXPORT'; order_id: number; order_number: string; partner: string; project: string; incoterm: string; consignment: number | null; ref: string; ref_id: number; activity: string; category: string; account: string; reference: string; amount: number; posted: boolean }
-interface Roll { type: 'PO' | 'SO'; id: number; order_number: string; partner: string; project: string; incoterm: string; officer: string | null; order_value: number | null; refs: string[]; status: string; cats: Record<string, number>; total: number; posted: number; unposted: number; cost_pct: number | null; lines: number; first: string; last: string }
+interface Line { id: number; date: string; direction: 'IMPORT' | 'EXPORT'; source: 'PO' | 'FI' | 'SO'; order_id: number; order_number: string; partner: string; project: string; incoterm: string; consignment: number | null; ref: string; ref_id: number; activity: string; category: string; account: string; reference: string; amount: number; posted: boolean }
+interface Roll { type: 'PO' | 'FI' | 'SO'; id: number; order_number: string; partner: string; project: string; incoterm: string; officer: string | null; order_value: number | null; refs: string[]; status: string; cats: Record<string, number>; total: number; posted: number; unposted: number; cost_pct: number | null; lines: number; first: string; last: string }
 interface Report {
   kpis: { total: number; import: number; export: number; posted: number; unposted: number; prev_total: number | null; pos: number; sos: number; lines: number; avg_po: number | null; avg_so: number | null; cost_ratio: number | null; avg_days_to_clear: number | null };
   insights: { tone: 'info' | 'good' | 'warn'; text: string }[];
@@ -218,8 +218,8 @@ export function Reports() {
             <table className="dx-table rp-mini">
               <thead><tr><th>PO / SO</th><th>Vendor / customer</th><th>Project</th><th className="r">Order value</th><th className="r">Cost</th><th className="r">% of value</th></tr></thead>
               <tbody>{data.rollup.slice(0, 6).map((r) => (
-                <tr key={r.type + r.id} className="cl" onClick={() => nav(r.type === 'PO' ? `/pos/${r.id}` : `/sos/${r.id}`)}>
-                  <td><span className={`dx-pill ${r.type === 'PO' ? 'p-po' : 'p-so'}`}>{r.type}</span> <b>{r.order_number}</b></td><td className="ell">{r.partner}</td><td>{r.project}</td>
+                <tr key={r.type + r.id} className="cl" onClick={() => nav(r.type === 'PO' ? `/pos/${r.id}` : r.type === 'FI' ? `/free-issues/${r.id}` : `/sos/${r.id}`)}>
+                  <td><span className={`dx-pill ${r.type === 'SO' ? 'p-so' : 'p-po'}`}>{r.type}</span> <b>{r.order_number}</b></td><td className="ell">{r.partner}</td><td>{r.project}</td>
                   <td className="r">{r.order_value === null ? '—' : n0(r.order_value)}</td><td className="r"><b>{n0(r.total)}</b></td>
                   <td className="r"><span className={`dx-pill ${r.cost_pct !== null && K.cost_ratio !== null && r.cost_pct > K.cost_ratio * 1.5 ? 'p-bad' : 'p-n'}`}>{pc(r.cost_pct, 1)}</span></td>
                 </tr>))}</tbody>
@@ -268,7 +268,7 @@ function AttributeTab({ groups, dim, setDim, total, onPick }: { groups: Record<D
 
 function RollupTab({ rows, lines, ratio }: { rows: Roll[]; lines: Line[]; ratio: number | null }) {
   const nav = useNavigate();
-  const [type, setType] = useState<'All' | 'PO' | 'SO'>('All');
+  const [type, setType] = useState<'All' | 'PO' | 'FI' | 'SO'>('All');
   const [open, setOpen] = useState<string | null>(null);
   const flat = useMemo(() => rows.filter((r) => type === 'All' || r.type === type).map((r) => ({ ...r, ...Object.fromEntries(CATS.map((c) => [`c_${c}`, r.cats[c]])) })), [rows, type]);
   const { sorted, Th } = useSort<(typeof flat)[number]>(flat, 'total');
@@ -277,7 +277,7 @@ function RollupTab({ rows, lines, ratio }: { rows: Roll[]; lines: Line[]; ratio:
   return (
     <section className="rp-panel">
       <div className="dx-ct"><h3>Cost rolled up to each PO and SO</h3><span className="dx-muted">{flat.length} orders · click ▸ to see the cost lines</span></div>
-      <div className="dx-chips" style={{ padding: 0, border: 0 }}>{(['All', 'PO', 'SO'] as const).map((t) => <button key={t} className={`dx-chip${type === t ? ' on' : ''}`} onClick={() => setType(t)}>{t === 'All' ? 'All orders' : t === 'PO' ? 'Import POs' : 'Export SOs'} <b>{t === 'All' ? rows.length : rows.filter((r) => r.type === t).length}</b></button>)}</div>
+      <div className="dx-chips" style={{ padding: 0, border: 0 }}>{(['All', 'PO', 'FI', 'SO'] as const).map((t) => <button key={t} className={`dx-chip${type === t ? ' on' : ''}`} onClick={() => setType(t)}>{t === 'All' ? 'All orders' : t === 'PO' ? 'Import POs' : t === 'FI' ? 'Free issue' : 'Export SOs'} <b>{t === 'All' ? rows.length : rows.filter((r) => r.type === t).length}</b></button>)}</div>
       <div className="dx-scroll">
         <table className="dx-table rp-roll">
           <thead><tr><th /><Th id="order_number">PO / SO</Th><Th id="partner">Vendor / customer</Th><Th id="project">Project</Th><Th id="incoterm">Inco.</Th><Th id="status">Status</Th>
@@ -289,7 +289,7 @@ function RollupTab({ rows, lines, ratio }: { rows: Roll[]; lines: Line[]; ratio:
                 <Fragment key={key}>
                   <tr className={`cl${isOpen ? ' open' : ''}`} onClick={() => setOpen(isOpen ? null : key)}>
                     <td className="tg">{isOpen ? '▾' : '▸'}</td>
-                    <td><span className={`dx-pill ${r.type === 'PO' ? 'p-po' : 'p-so'}`}>{r.type}</span> <a className="rp-link" onClick={(e) => { e.stopPropagation(); nav(r.type === 'PO' ? `/pos/${r.id}` : `/sos/${r.id}`); }}><b>{r.order_number}</b></a></td>
+                    <td><span className={`dx-pill ${r.type === 'SO' ? 'p-so' : 'p-po'}`}>{r.type}</span> <a className="rp-link" onClick={(e) => { e.stopPropagation(); nav(r.type === 'PO' ? `/pos/${r.id}` : r.type === 'FI' ? `/free-issues/${r.id}` : `/sos/${r.id}`); }}><b>{r.order_number}</b></a></td>
                     <td className="ell">{r.partner}</td><td>{r.project}</td><td>{r.incoterm || '—'}</td>
                     <td><span className={`dx-pill ${/Cleared|Completed/.test(r.status) && !/Partially/.test(r.status) ? 'p-good' : 'p-warn'}`}>{r.status}</span></td>
                     <td className="r">{r.order_value === null ? '—' : n0(r.order_value)}</td>
@@ -300,9 +300,9 @@ function RollupTab({ rows, lines, ratio }: { rows: Roll[]; lines: Line[]; ratio:
                   </tr>
                   {isOpen && (
                     <tr className="sub"><td /><td colSpan={8 + usedCats.length}>
-                      <div className="dx-muted" style={{ margin: '2px 0 6px' }}>{r.type === 'PO' ? `Clearances: ${r.refs.join(', ')}` : `Export activities on ${r.order_number}`} · {r.lines} cost lines · paid {fmtDate(r.first)}{r.first !== r.last ? ` to ${fmtDate(r.last)}` : ''}{r.officer ? ` · LO ${r.officer}` : ''}</div>
+                      <div className="dx-muted" style={{ margin: '2px 0 6px' }}>{r.type !== 'SO' ? `Clearances: ${r.refs.join(', ')}` : `Export activities on ${r.order_number}`} · {r.lines} cost lines · paid {fmtDate(r.first)}{r.first !== r.last ? ` to ${fmtDate(r.last)}` : ''}{r.officer ? ` · LO ${r.officer}` : ''}</div>
                       <table className="dx-table rp-sub"><thead><tr><th>Paid on</th><th>Ref</th><th>Consignment</th><th>Activity</th><th>Payment account</th><th>Reference</th><th className="r">Amount</th><th>Posted</th></tr></thead>
-                        <tbody>{lines.filter((l) => l.direction === (r.type === 'PO' ? 'IMPORT' : 'EXPORT') && l.order_id === r.id).map((l) => (
+                        <tbody>{lines.filter((l) => l.source === r.type && l.order_id === r.id).map((l) => (
                           <tr key={l.id}><td>{fmtDate(l.date)}</td><td>{l.ref}</td><td>{l.consignment ? `C${l.consignment}` : '—'}</td><td><span className="dx-dot" style={{ background: CAT_C[l.category] }} />{l.activity}</td><td>{l.account}</td><td>{l.reference || '—'}</td><td className="r"><b>{n0(l.amount)}</b></td><td>{l.posted ? 'Yes' : <span style={{ color: 'var(--warn)' }}>Not yet</span>}</td></tr>
                         ))}</tbody></table>
                     </td></tr>

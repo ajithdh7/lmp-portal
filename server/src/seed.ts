@@ -202,6 +202,24 @@ export async function seedDemo(log = console.log) {
     }
     await postCosts(db, { direction: 'EXPORT', projectCode: 'PRJ-08', sourceRef: 'SO-2025-0455', orderNumber: 'SO-2025-0455', soId: s3, userId: customs });
     await db.query(`UPDATE sales_orders SET doc_status='Completed', completed_by=$1, completed_at=now() WHERE id=$2`, [customs, s3]);
+
+    // Free issue material: customer-supplied lines keyed in by hand (no SAP PO).
+    const fi = async (v: (string | number | null)[], ship: string, eta: number | null) => {
+      const r = (await one(`INSERT INTO free_issues (fi_number, project_code, customer, invoice_ref, invoice_amount, currency, incoterms, pl_ref, uom, quantity, origin, destination, ref, agent_name,
+          ship_status, bl_awb, eta, arrived_at, created_by) VALUES ('tmp-' || gen_random_uuid(), $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'Sharjah, UAE',$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
+        [...v, ship, ship === 'Pending' ? '' : `BL-FI-${v[2]}`, eta === null ? null : daysFromNow(eta), ship === 'Arrived' ? new Date() : null, logistics], db))!.id as number;
+      await db.query(`UPDATE free_issues SET fi_number = 'FI-' || EXTRACT(YEAR FROM now())::int || '-' || lpad(id::text, 4, '0') WHERE id=$1`, [r]);
+      return r;
+    };
+    await fi(['PRJ-07', 'ADNOC Offshore', 'CI-88120', 46500, 'USD', 'DAP', 'PL-88120', 'SET', 4, 'Rotterdam, NL', 'ADN-PO-5512', 'Gulf Clearing LLC'], 'In Transit', 6);
+    await fi(['PRJ-03', 'Emirates Steel', 'INV-ES-2291', 18250, 'AED', 'EXW', 'PL-2291', 'MT', 12.5, 'Abu Dhabi, UAE', 'ES-FI-031', 'Al Futtaim Logistics'], 'Arrived', -1);
+    const fi3 = await fi(['PRJ-11', 'Dubai Electricity & Water Authority', 'DEWA-INV-7740', 132000, 'AED', 'CIF', 'PL-7740', 'EA', 36, 'Ningbo, CN', 'DEWA-CR-118', 'Kanoo Shipping'], 'Arrived', -4);
+    const c5 = (await one(`INSERT INTO clearances (ref, fi_id, assigned_to, created_by) VALUES ('tmp-' || gen_random_uuid(), $1, $2, $3) RETURNING id`, [fi3, customs, admin], db))!.id as number;
+    await db.query(`UPDATE clearances SET ref = 'CLR-' || EXTRACT(YEAR FROM now())::int || '-' || lpad(id::text, 4, '0') WHERE id=$1`, [c5]);
+    await createActivities(db, 'IMPORT', { clearanceId: c5 });
+    await record('clearance_id', c5, 1, 'done', 'DO-FI-551', 650);
+    await record('clearance_id', c5, 2, 'na');
+    await fi(['PRJ-05', 'Siemens Energy LLC', 'SE-INV-30418', 9800, 'EUR', 'FCA', '', 'BOX', 8, 'Erlangen, DE', '', 'DHL Global Forwarding'], 'Pending', null);
   });
   log(`demo data loaded; demo users jyothish/jeffrey/glorian/stephan@fabtech.ae use password ${password}`);
 }

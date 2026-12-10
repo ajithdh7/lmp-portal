@@ -65,6 +65,10 @@ reportsRouter.get('/summary', async (req, res) => {
      SELECT 'Export', s.id, s.so_number, s.so_number, s.customer, s.project_code, s.doc_status,
             (SELECT COALESCE(sum(amount),0) FROM activities a WHERE a.so_id = s.id AND a.status='done')
        FROM sales_orders s WHERE EXISTS (SELECT 1 FROM activities a WHERE a.so_id = s.id)
+     UNION ALL
+     SELECT 'Import', c.id, c.ref, fi.fi_number || ' · free issue', fi.customer, fi.project_code, c.status,
+            (SELECT COALESCE(sum(amount),0) FROM activities a WHERE a.clearance_id = c.id AND a.status='done')
+       FROM clearances c JOIN free_issues fi ON fi.id = c.fi_id
      ORDER BY 1, 3`,
   );
   res.json({ totals: { ...totals, avg_days_to_clear: avg?.avg_days_to_clear ?? null }, byProject, byAccount, byActivity, records });

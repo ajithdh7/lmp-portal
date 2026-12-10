@@ -78,6 +78,7 @@ export interface Clearance {
   consignment_id: number | null; consignment_seq: number | null; consignment_total: number; bl_awb: string | null; vessel: string | null;
   qty_pct: number | null; consignment_eta: string | null; weight: string | null; arrived_at: string | null;
   activities?: Activity[]; siblings?: Clearance[];
+  source?: 'PO' | 'FI'; fi_id?: number | null; invoice_ref?: string; invoice_amount?: number; fi_currency?: string; quantity?: number; uom?: string; agent_name?: string; pl_ref?: string;
 }
 
 export interface SO {
@@ -130,4 +131,14 @@ export interface Rfq {
   mode: 'Sea' | 'Air' | 'Road'; origin: string; destination: string; cargo_ready_date: string | null; cargo_details: string; quote_due: string | null;
   packing_list_file_id: number | null; packing_name: string | null; booking_id: number | null; created_by_name: string | null; created_at: string;
   recipients: RfqRecipient[]; last_message: OutboundMessage | null; sent_count: number;
+}
+
+export interface FreeIssue {
+  id: number; fi_number: string; project_code: string; customer: string; invoice_ref: string; invoice_amount: number; currency: string;
+  incoterms: string; pl_ref: string; uom: string; quantity: number; origin: string; destination: string; ref: string; agent_name: string; notes: string;
+  ship_status: 'Pending' | 'In Transit' | 'Arrived'; bl_awb: string; eta: string | null; arrived_at: string | null; days_to_eta: number | null;
+  created_by_name: string | null; created_at: string; doc_count: number;
+  clearance_id: number | null; clearance_ref: string | null; clearance_status: 'Not Started' | 'In Progress' | 'Cleared';
+  total_steps: number; closed_steps: number; total_cost: number;
+  documents?: Doc[]; doc_types?: string[];
 }

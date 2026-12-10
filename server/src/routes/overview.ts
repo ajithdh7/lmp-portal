@@ -41,11 +41,14 @@ overviewRouter.get('/', async (req, res) => {
   const P = [f.project, f.officer ?? null];
   const poWhere = `($1 = '' OR p.project_code = $1) AND ($2::int IS NULL OR p.logistics_officer_id = $2)`;
   const soWhere = `($1 = '' OR s.project_code = $1)`;
+  // Clearances can come from a PO or a free issue line (no PO); the officer filter maps to whoever keyed the line in.
+  const clrWhere = `($1 = '' OR COALESCE(p.project_code, fi.project_code) = $1) AND ($2::int IS NULL OR p.logistics_officer_id = $2 OR (p.id IS NULL AND fi.created_by = $2))`;
+  const fiWhere = `($1 = '' OR fi.project_code = $1) AND ($2::int IS NULL OR fi.created_by = $2)`;
   const costWhere = `($1 = '' OR c.project_code = $1)`;
   const showImport = f.trade !== 'export', showExport = f.trade !== 'import';
 
   const [projects, officers] = await Promise.all([
-    query(`SELECT DISTINCT project_code AS code FROM (SELECT project_code FROM purchase_orders UNION SELECT project_code FROM sales_orders) x
+    query(`SELECT DISTINCT project_code AS code FROM (SELECT project_code FROM purchase_orders UNION SELECT project_code FROM sales_orders UNION SELECT project_code FROM free_issues) x
            WHERE project_code IS NOT NULL AND project_code <> '' ORDER BY 1`),
     query(`SELECT id, name FROM users WHERE role IN ('logistics','admin') AND active ORDER BY name`),
   ]);
@@ -68,6 +71,9 @@ overviewRouter.get('/', async (req, res) => {
     UNION ALL
     SELECT p.id, p.po_number, p.vendor, p.project_code, pc.seq, pc.eta, pc.vessel, pc.bl_awb FROM po_consignments pc JOIN purchase_orders p ON p.id = pc.po_id
       WHERE ${poWhere} AND NOT pc.arrived AND pc.eta IS NOT NULL AND pc.eta <= CURRENT_DATE + 14
+    UNION ALL
+    SELECT -fi.id, fi.fi_number, fi.customer, fi.project_code, NULL::int, fi.eta, '', fi.bl_awb FROM free_issues fi
+      WHERE ${fiWhere} AND fi.ship_status <> 'Arrived' AND fi.eta IS NOT NULL AND fi.eta <= CURRENT_DATE + 14
     ORDER BY eta LIMIT 8`, P) : [];
 
   const fu = await followupsFor(open.filter((p) => p.ship_status !== 'Arrived'));
@@ -94,13 +100,14 @@ overviewRouter.get('/', async (req, res) => {
 
   // ---------- Clearance ----------
   const clr = showImport ? await query(`
-    SELECT c.id, c.ref, c.status, c.created_at, c.cleared_at, p.po_number, p.vendor, p.project_code, pc.seq,
+    SELECT c.id, c.ref, c.status, c.created_at, c.cleared_at, COALESCE(p.po_number, fi.fi_number) AS po_number,
+      COALESCE(p.vendor, fi.customer) AS vendor, COALESCE(p.project_code, fi.project_code) AS project_code, pc.seq,
       count(a.*)::int AS total, count(a.*) FILTER (WHERE a.status <> 'pending')::int AS done,
       COALESCE(sum(a.amount) FILTER (WHERE a.status = 'done'), 0)::float AS cost,
       (array_agg(a.name ORDER BY a.seq) FILTER (WHERE a.status = 'pending'))[1] AS next_activity
-    FROM clearances c JOIN purchase_orders p ON p.id = c.po_id LEFT JOIN po_consignments pc ON pc.id = c.consignment_id
-    LEFT JOIN activities a ON a.clearance_id = c.id
-    WHERE ${poWhere} GROUP BY c.id, p.id, pc.seq ORDER BY c.created_at`, P) : [];
+    FROM clearances c LEFT JOIN purchase_orders p ON p.id = c.po_id LEFT JOIN free_issues fi ON fi.id = c.fi_id
+    LEFT JOIN po_consignments pc ON pc.id = c.consignment_id LEFT JOIN activities a ON a.clearance_id = c.id
+    WHERE ${clrWhere} GROUP BY c.id, p.id, fi.id, pc.seq ORDER BY c.created_at`, P) : [];
   const inProg = clr.filter((c) => c.status !== 'Cleared');
   const clearedIn = clr.filter((c) => c.cleared_at && c.cleared_at >= new Date(from));
   const clearedPrev = clr.filter((c) => c.cleared_at && c.cleared_at >= new Date(prev) && c.cleared_at < new Date(from));
@@ -108,8 +115,8 @@ overviewRouter.get('/', async (req, res) => {
   const activityMix = showImport ? await query(`
     SELECT a.name, a.seq, count(*) FILTER (WHERE a.status = 'done')::int AS done, count(*) FILTER (WHERE a.status = 'na')::int AS na,
       count(*) FILTER (WHERE a.status = 'pending')::int AS pending
-    FROM activities a JOIN clearances c ON c.id = a.clearance_id JOIN purchase_orders p ON p.id = c.po_id
-    WHERE ${poWhere} AND c.status <> 'Cleared' GROUP BY a.name, a.seq ORDER BY a.seq`, P) : [];
+    FROM activities a JOIN clearances c ON c.id = a.clearance_id LEFT JOIN purchase_orders p ON p.id = c.po_id LEFT JOIN free_issues fi ON fi.id = c.fi_id
+    WHERE ${clrWhere} AND c.status <> 'Cleared' GROUP BY a.name, a.seq ORDER BY a.seq`, P) : [];
   for (const c of inProg) {
     pending.push({ type: 'Clearance', owner: 'Customs', ref: c.ref, link: `/clearances/${c.id}`, party: c.vendor, project: c.project_code,
       stage: c.next_activity ? `Next: ${c.next_activity}` : 'Mark cleared', detail: `${c.po_number}${c.seq ? ` · C${c.seq}` : ''} · ${c.done}/${c.total} activities`,
@@ -120,8 +127,11 @@ overviewRouter.get('/', async (req, res) => {
       WHERE ${poWhere} AND NOT p.is_partial AND p.ship_status = 'Arrived' AND NOT EXISTS (SELECT 1 FROM clearances c WHERE c.po_id = p.id)
     UNION ALL
     SELECT p.id, p.po_number, p.vendor, p.project_code, pc.seq, pc.arrived_at FROM po_consignments pc JOIN purchase_orders p ON p.id = pc.po_id
-      WHERE ${poWhere} AND p.is_partial AND pc.arrived AND NOT EXISTS (SELECT 1 FROM clearances c WHERE c.consignment_id = pc.id)`, P) : [];
-  for (const r of readyToClear) pending.push({ type: 'Clearance', owner: 'Customs', ref: r.po_number + (r.seq ? ` · C${r.seq}` : ''), link: `/pos/${r.id}`, party: r.vendor,
+      WHERE ${poWhere} AND p.is_partial AND pc.arrived AND NOT EXISTS (SELECT 1 FROM clearances c WHERE c.consignment_id = pc.id)
+    UNION ALL
+    SELECT -fi.id, fi.fi_number, fi.customer, fi.project_code, NULL::int, COALESCE(fi.arrived_at, fi.updated_at) FROM free_issues fi
+      WHERE ${fiWhere} AND fi.ship_status = 'Arrived' AND NOT EXISTS (SELECT 1 FROM clearances c WHERE c.fi_id = fi.id)`, P) : [];
+  for (const r of readyToClear) pending.push({ type: 'Clearance', owner: 'Customs', ref: r.po_number + (r.seq ? ` · C${r.seq}` : ''), link: r.id < 0 ? `/free-issues/${-r.id}` : `/pos/${r.id}`, party: r.vendor,
     project: r.project_code, stage: 'Convert to clearance', detail: 'Arrived, no clearance yet', age: days(r.since), priority: 'High' });
 
   // ---------- Export ----------
